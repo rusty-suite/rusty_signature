@@ -8,6 +8,8 @@ et le projet respecte le [Versionnage sémantique](https://semver.org/lang/fr/) 
 
 ## [Non publié]
 
+## [0.5.0] - 2026-12-07
+
 ### Modifié
 - Page web, rendu « Capture du site » (anciennement « Complète ») : le site est chargé à la largeur du cadre puis capturé ; l'image reproduit la page et remplit toute la case (coins compris). L'image d'aperçu du site reste celle du rendu Carte.
 - Kit Rusty Suite v0.19.0.
