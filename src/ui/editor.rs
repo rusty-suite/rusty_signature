@@ -1,0 +1,490 @@
+//! Section Signature, mode Blocs (maquettes, planche 01) : onglets des signatures, rangée
+//! d'outils, plan à gauche, feuille au centre, propriétés du bloc choisi à droite.
+//!
+//! L'interface modifie directement le projet ; `App::record` compare avec l'état d'avant et
+//! crée l'étape d'annulation. Les modes Texte et Image (planches 02 et 03) viendront dans
+//! les versions suivantes, comme prévu par les maquettes.
+
+use super::{choice, field};
+use crate::app::{App, Section};
+use crate::checks;
+use crate::model::{Block, BlockKind, Kind, Layout, Network, Prefixes, Rgb, SeparatorStyle, Shape, SocialLink, MAX_WIDTH, SAFE_FONTS};
+use crate::render::{self, Options};
+use rusty_ui::icons::phosphor as ph;
+use rusty_ui::page_editor::{self as pe, DocTab, OutlineEntry, TabTexts, Zoom, ZoomTexts};
+use rusty_ui::panes::{self, Side, Width};
+use rusty_ui::{self as ui_kit, tokens as tk, ButtonKind, Text, Tone};
+
+/// Marge de la feuille autour de la signature (px).
+const SHEET_PAD: f32 = 30.0;
+
+pub fn show(app: &mut App, ctx: &egui::Context) {
+    keyboard(app, ctx);
+    panes::workspace(ctx, |ui| {
+        panes::top_strip(ui, "sig_tabs", tk::TABS_ROW, tk::BG_WINDOW, |ui| tabs(app, ui));
+        panes::top_strip(ui, "sig_tools", tk::TOOLS_ROW, tk::BG_WINDOW, |ui| tools(app, ui));
+        panes::side_column(ui, "sig_outline", Side::Left, Width::Resizable { default: tk::OUTLINE_WIDTH, min: 160.0, max: 280.0 }, tk::BG_WINDOW, |ui| outline(app, ui));
+        panes::side_column(ui, "sig_props", Side::Right, Width::Fixed(tk::PROPS_WIDTH), tk::BG_WINDOW, |ui| properties(app, ui));
+        panes::center_area(ui, tk::BG_PANEL, 0.0, |ui| sheet(app, ui));
+    });
+    // Fichier image déposé sur la fenêtre : image du bloc choisi.
+    let dropped: Vec<std::path::PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
+    if let Some(path) = dropped.first() {
+        set_image_from(app, path);
+    }
+}
+
+// ── Clavier ─────────────────────────────────────────────────────────────────
+
+fn keyboard(app: &mut App, ctx: &egui::Context) {
+    if ctx.wants_keyboard_input() {
+        return;
+    }
+    let (up, down, alt_up, alt_down, dup, del) = ctx.input_mut(|i| {
+        (
+            i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
+            i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
+            i.consume_key(egui::Modifiers::ALT, egui::Key::ArrowUp),
+            i.consume_key(egui::Modifiers::ALT, egui::Key::ArrowDown),
+            i.consume_key(egui::Modifiers::COMMAND, egui::Key::D),
+            i.consume_key(egui::Modifiers::NONE, egui::Key::Delete),
+        )
+    });
+    let Some(sig) = app.current() else { return };
+    let ids: Vec<u64> = sig.blocks.iter().map(|b| b.id).collect();
+    let pos = app.selected.and_then(|id| ids.iter().position(|x| *x == id));
+    if up || down {
+        let next = match (pos, up) {
+            (None, _) => 0,
+            (Some(p), true) => p.saturating_sub(1),
+            (Some(p), false) => (p + 1).min(ids.len().saturating_sub(1)),
+        };
+        app.selected = ids.get(next).copied();
+    }
+    if alt_up {
+        move_selected(app, -1);
+    }
+    if alt_down {
+        move_selected(app, 1);
+    }
+    if dup {
+        duplicate_selected(app);
+    }
+    if del {
+        delete_selected(app);
+    }
+}
+
+fn selected_index(app: &App) -> Option<usize> {
+    let id = app.selected?;
+    app.current()?.blocks.iter().position(|b| b.id == id)
+}
+
+fn move_selected(app: &mut App, delta: i32) {
+    let Some(i) = selected_index(app) else { return };
+    let Some(sig) = app.current_mut() else { return };
+    let j = i as i32 + delta;
+    if j >= 0 && (j as usize) < sig.blocks.len() {
+        sig.blocks.swap(i, j as usize);
+    }
+}
+
+fn duplicate_selected(app: &mut App) {
+    let Some(i) = selected_index(app) else { return };
+    let id = app.project.new_id();
+    let Some(sig) = app.current_mut() else { return };
+    let mut copy = sig.blocks[i].clone();
+    copy.id = id;
+    sig.blocks.insert(i + 1, copy);
+    app.selected = Some(id);
+}
+
+fn delete_selected(app: &mut App) {
+    let Some(i) = selected_index(app) else { return };
+    let Some(sig) = app.current_mut() else { return };
+    sig.blocks.remove(i);
+    let next = sig.blocks.get(i).or_else(|| sig.blocks.last()).map(|b| b.id);
+    app.selected = next;
+}
+
+/// Insère un bloc après le bloc choisi (à la fin sans choix) et le choisit.
+pub fn insert(app: &mut App, kind: Kind) {
+    let block = app.project.new_block(kind);
+    insert_block(app, block);
+}
+
+pub fn insert_block(app: &mut App, block: Block) {
+    let at = selected_index(app).map(|i| i + 1);
+    let id = block.id;
+    let Some(sig) = app.current_mut() else { return };
+    let at = at.unwrap_or(sig.blocks.len()).min(sig.blocks.len());
+    sig.blocks.insert(at, block);
+    app.selected = Some(id);
+}
+
+// ── Onglets et outils ───────────────────────────────────────────────────────
+
+fn tabs(app: &mut App, ui: &mut egui::Ui) {
+    let lang = app.lang.clone();
+    let list: Vec<DocTab> = app
+        .project
+        .signatures
+        .iter()
+        .map(|s| DocTab { icon: ph::PEN_NIB, icon_color: tk::TEXT_SECONDARY, title: s.name.clone(), dirty: app.dirty, hover: s.name.clone() })
+        .collect();
+    let (close_t, add_t) = (lang.t("common.delete_signature"), lang.t("common.new_signature"));
+    let mut duplicate = None;
+    let ev = pe::doc_tabs(ui, &list, app.active, &TabTexts { close: &close_t, add: &add_t }, |ui, i| {
+        if ui.button(lang.t("editor.duplicate")).clicked() {
+            duplicate = Some(i);
+            ui.close_menu();
+        }
+    });
+    if let Some(i) = ev.select {
+        app.active = i;
+        app.selected = None;
+    }
+    if ev.add.is_some_and(|r| r.clicked()) {
+        let name = lang.t("common.new_signature");
+        app.active = app.project.add_signature(&name, &[Kind::Identity, Kind::Contact]);
+        app.selected = None;
+    }
+    if let Some(i) = duplicate {
+        let mut copy = app.project.signatures[i].clone();
+        copy.id = app.project.new_id();
+        copy.name = lang.tf("common.copy_of", &[("name", &copy.name)]);
+        for b in &mut copy.blocks {
+            b.id = app.project.new_id();
+        }
+        app.project.signatures.insert(i + 1, copy);
+        app.active = i + 1;
+    }
+    // Fermer un onglet retire la signature du projet (annulable) ; la dernière reste.
+    if let Some(i) = ev.close {
+        if app.project.signatures.len() > 1 {
+            let name = app.project.signatures.remove(i).name;
+            app.active = app.active.min(app.project.signatures.len() - 1);
+            app.selected = None;
+            app.toasts.push(Tone::Info, lang.tf("editor.signature_removed", &[("name", &name)]), lang.t("editor.undo_hint"));
+        }
+    }
+}
+
+fn tools(app: &mut App, ui: &mut egui::Ui) {
+    let lang = app.lang.clone();
+    ui.add_enabled_ui(app.can_undo(), |ui| {
+        if ui_kit::icon_button(ui, ph::ARROW_COUNTER_CLOCKWISE, &lang.t("common.undo")).clicked() {
+            app.undo();
+        }
+    });
+    ui.add_enabled_ui(app.can_redo(), |ui| {
+        if ui_kit::icon_button(ui, ph::ARROW_CLOCKWISE, &lang.t("common.redo")).clicked() {
+            app.redo();
+        }
+    });
+    panes::group_separator(ui);
+    let texts = ZoomTexts { zoom_in: &lang.t("common.zoom_in"), zoom_out: &lang.t("common.zoom_out"), fit_width: &lang.t("common.zoom_reset") };
+    // Ici « ajuster » remet la taille réelle (100 %) : la signature est plus étroite que la zone.
+    pe::zoom_controls(ui, &mut app.zoom, 1.0, 1.0, &texts);
+    if app.zoom == Zoom::FitWidth {
+        app.zoom = Zoom::Scale(1.0);
+    }
+}
+
+// ── Plan ────────────────────────────────────────────────────────────────────
+
+fn outline(app: &mut App, ui: &mut egui::Ui) {
+    let lang = app.lang.clone();
+    pe::panel_title(ui, &lang.t("editor.outline"));
+    ui.add_space(tk::SPACE_1);
+    let Some(sig) = app.current() else { return };
+    let rows: Vec<(u64, String)> = sig.blocks.iter().map(|b| (b.id, lang.t(b.kind.kind().key()))).collect();
+    let mut clicked = None;
+    for (id, label) in &rows {
+        let r = pe::outline_entry(ui, &OutlineEntry { label, counter: "", segments: &[], active: app.selected == Some(*id), handle: false });
+        if r.clicked() {
+            clicked = Some(*id);
+        }
+    }
+    if let Some(id) = clicked {
+        app.selected = Some(id);
+    }
+    if rows.is_empty() {
+        ui.label(Text::Caption.rich(lang.t("editor.empty")).color(tk::TEXT_MUTED));
+    }
+    ui.add_space(tk::SPACE_4);
+    pe::keys_hint(ui, &lang.t("editor.keys_outline"));
+}
+
+// ── Feuille ─────────────────────────────────────────────────────────────────
+
+fn sheet(app: &mut App, ui: &mut egui::Ui) {
+    let lang = app.lang.clone();
+    let scale = app.zoom.scale(1.0);
+    let Some(sig) = app.current().cloned() else { return };
+    let checks = app.checks(None);
+    egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
+        ui.add_space(tk::SPACE_6);
+        let sheet_w = (sig.width as f32 + 2.0 * SHEET_PAD) * scale;
+        let left = ((ui.available_width() - sheet_w) / 2.0).max(tk::SPACE_4);
+        let top = ui.cursor().min;
+        let origin = egui::pos2(top.x + left, top.y);
+        let painter = ui.painter().clone();
+        // Fond de la feuille et du bloc choisi dessinés sous la signature (taille connue après).
+        let (shadow, paper, highlight) = (painter.add(egui::Shape::Noop), painter.add(egui::Shape::Noop), painter.add(egui::Shape::Noop));
+        let pad = SHEET_PAD * scale;
+        let painted = render::paint(ui.ctx(), &painter, origin + egui::vec2(pad, pad), scale, &app.project, &sig, &mut app.cache, &mut app.textures, Options::default());
+        let rect = egui::Rect::from_min_size(origin, egui::vec2(sheet_w, painted.size.y + 2.0 * pad));
+        painter.set(shadow, egui::Shape::rect_filled(rect.translate(egui::vec2(2.0, 3.0)), 2.0, ui_kit::theme::black(0.35)));
+        painter.set(paper, egui::Shape::rect_filled(rect, 2.0, tk::PAPER));
+        let response = ui.allocate_rect(rect, egui::Sense::click());
+        if let Some(sel) = app.selected.and_then(|id| painted.blocks.iter().find(|(b, _)| *b == id)) {
+            let r = sel.1.expand(4.0 * scale);
+            painter.set(highlight, egui::Shape::rect_filled(r, 3.0, tk::PAPER_EDIT));
+            pe::paper_selection(&painter, r, 0.0);
+        }
+        // Survol : main sur les blocs.
+        if let Some(pos) = response.hover_pos() {
+            if painted.blocks.iter().any(|(_, r)| r.expand(4.0).contains(pos)) {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+        }
+        if response.clicked() {
+            let pos = response.interact_pointer_pos();
+            // Le bloc le plus petit sous le pointeur (blocs voisins qui se touchent).
+            app.selected = pos.and_then(|p| painted.blocks.iter().filter(|(_, r)| r.expand(4.0).contains(p)).min_by(|a, b| a.1.area().total_cmp(&b.1.area())).map(|(id, _)| *id));
+        }
+        app.zoom = app.zoom.from_input(ui, rect, 1.0);
+        // Sous la feuille : largeur, taille du HTML, avertissements (lien vers l'Aperçu).
+        ui.add_space(tk::SPACE_3);
+        let size = checks.iter().find(|c| matches!(c.title, "checks.size_ok" | "checks.size_near" | "checks.size_over")).and_then(|c| c.args.first()).map(|(_, v)| v.clone()).unwrap_or_default();
+        let problems = checks::problems(&checks);
+        ui.horizontal(|ui| {
+            ui.add_space(left);
+            ui.label(Text::Caption.rich(lang.tf("editor.width", &[("px", &sig.width.to_string())])).color(tk::TEXT_SECONDARY));
+            ui.add_space(tk::SPACE_3);
+            ui.label(Text::Caption.rich(lang.tf("editor.chars", &[("count", &size), ("max", "10")])).color(tk::TEXT_SECONDARY));
+            if problems > 0 {
+                ui.add_space(tk::SPACE_3);
+                let link = ui.add(egui::Label::new(Text::Caption.rich(lang.tf("editor.warnings", &[("count", &problems.to_string())])).color(tk::ACCENT_TEAL_TEXT)).sense(egui::Sense::click()));
+                if link.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    app.section = Section::Preview;
+                }
+            }
+        });
+        ui.add_space(tk::SPACE_6);
+    });
+}
+
+// ── Propriétés ──────────────────────────────────────────────────────────────
+
+fn properties(app: &mut App, ui: &mut egui::Ui) {
+    ui.spacing_mut().item_spacing.y = tk::SPACE_2;
+    match selected_index(app) {
+        Some(i) => block_properties(app, ui, i),
+        None => signature_properties(app, ui),
+    }
+    ui.add_space(tk::SPACE_4);
+    ui.separator();
+    let lang = app.lang.clone();
+    pe::panel_title(ui, &lang.t("editor.insert"));
+    let labels: Vec<String> = Kind::ALL.iter().map(|k| lang.t(k.short_key())).collect();
+    let items: Vec<(&str, &str)> = Kind::ALL.iter().zip(&labels).map(|(k, l)| (k.icon(), l.as_str())).collect();
+    if let Some(i) = pe::insert_palette(ui, &items) {
+        insert(app, Kind::ALL[i]);
+    }
+}
+
+/// Aucun bloc choisi : réglages de la signature et thème commun.
+fn signature_properties(app: &mut App, ui: &mut egui::Ui) {
+    let lang = app.lang.clone();
+    ui.label(Text::Heading.rich(lang.t("editor.signature")).color(tk::TEXT_PRIMARY));
+    let Some(sig) = app.project.signatures.get_mut(app.active) else { return };
+    field(ui, &lang.t("editor.name"), &mut sig.name, false);
+    ui_kit::setting_row(ui, &lang.t("editor.width_label"), None, |ui| {
+        ui.add(egui::DragValue::new(&mut sig.width).range(300..=MAX_WIDTH).suffix(" px"));
+    });
+    choice(ui, "layout", &lang.t("editor.layout"), &mut sig.layout, &[(Layout::Aside, lang.t("editor.layout_aside")), (Layout::Stacked, lang.t("editor.layout_stacked"))]);
+    ui_kit::setting_row(ui, &lang.t("editor.accent_bar"), None, |ui| {
+        let t = lang.t(if sig.accent_bar { "settings.on" } else { "settings.off" });
+        ui_kit::slider2(ui, &mut sig.accent_bar, &t);
+    });
+    ui.add_space(tk::SPACE_2);
+    pe::panel_title(ui, &lang.t("theme.title"));
+    let theme = &mut app.project.theme;
+    color_row(ui, &lang.t("theme.text"), &mut theme.text);
+    color_row(ui, &lang.t("theme.muted"), &mut theme.muted);
+    color_row(ui, &lang.t("theme.accent"), &mut theme.accent);
+    let fonts: Vec<String> = SAFE_FONTS.iter().map(|(n, _)| n.to_string()).collect();
+    let mut fi = SAFE_FONTS.iter().position(|(_, stack)| theme.fonts.first().map(String::as_str) == stack.first().copied()).unwrap_or(0);
+    ui_kit::setting_row(ui, &lang.t("theme.font"), None, |ui| {
+        if ui_kit::select(ui, "font", &mut fi, &fonts) {
+            theme.fonts = SAFE_FONTS[fi].1.iter().map(|s| s.to_string()).collect();
+        }
+    });
+    ui_kit::setting_row(ui, &lang.t("theme.size"), None, |ui| {
+        ui.add(egui::DragValue::new(&mut theme.size).range(9..=18).suffix(" px"));
+    });
+    ui.label(Text::Caption.rich(lang.t("theme.font_help")).color(tk::TEXT_MUTED));
+}
+
+fn color_row(ui: &mut egui::Ui, label: &str, color: &mut Rgb) {
+    ui_kit::setting_row(ui, label, None, |ui| {
+        let mut c = [color.0, color.1, color.2];
+        if egui::color_picker::color_edit_button_srgb(ui, &mut c).changed() {
+            *color = Rgb(c[0], c[1], c[2]);
+        }
+        ui.label(Text::Mono.rich(color.hex()).color(tk::TEXT_SECONDARY));
+    });
+}
+
+fn block_properties(app: &mut App, ui: &mut egui::Ui, i: usize) {
+    let lang = app.lang.clone();
+    let Some(sig) = app.current() else { return };
+    let (count, kind) = (sig.blocks.len(), sig.blocks[i].kind.kind());
+    ui.label(Text::Heading.rich(lang.t(kind.key())).color(tk::TEXT_PRIMARY));
+    let icons = [(ph::ARROW_UP, lang.t("editor.move_up"), i > 0), (ph::ARROW_DOWN, lang.t("editor.move_down"), i + 1 < count), (ph::COPY, lang.t("editor.duplicate"), true)];
+    let icons: Vec<(&str, &str, bool)> = icons.iter().map(|(a, b, c)| (*a, b.as_str(), *c)).collect();
+    let delete = lang.t("editor.delete");
+    match pe::item_actions(ui, &icons, (ph::TRASH, &delete)) {
+        Some(0) => move_selected(app, -1),
+        Some(1) => move_selected(app, 1),
+        Some(2) => duplicate_selected(app),
+        Some(3) => {
+            delete_selected(app);
+            return;
+        }
+        _ => {}
+    }
+    let Some(i) = selected_index(app) else { return };
+    let mut pick_image = false;
+    let mut remove_image = false;
+    let Some(sig) = app.project.signatures.get_mut(app.active) else { return };
+    let t = |k: &str| lang.t(k);
+    match &mut sig.blocks[i].kind {
+        BlockKind::Identity { first, last, job, department, company } => {
+            field(ui, &t("fields.first_name"), first, false);
+            field(ui, &t("fields.last_name"), last, false);
+            field(ui, &t("fields.job"), job, false);
+            field(ui, &t("fields.department"), department, false);
+            field(ui, &t("fields.company"), company, false);
+        }
+        BlockKind::Contact { phone, mobile, email, website, address, prefixes, links } => {
+            field(ui, &t("fields.phone"), phone, false);
+            field(ui, &t("fields.mobile"), mobile, false);
+            field(ui, &t("fields.email"), email, false);
+            field(ui, &t("fields.website"), website, false);
+            field(ui, &t("fields.address"), address, false);
+            choice(ui, "prefixes", &t("fields.prefixes"), prefixes, &[(Prefixes::Letter, t("fields.prefix_letter")), (Prefixes::None, t("fields.prefix_none"))]);
+            ui_kit::setting_row(ui, &t("fields.clickable_links"), None, |ui| {
+                let label = t(if *links { "settings.on" } else { "settings.off" });
+                ui_kit::slider2(ui, links, &label);
+            });
+        }
+        BlockKind::Logo { image, link, width } | BlockKind::Banner { image, link, width } => {
+            image_fields(ui, &lang, image, &mut pick_image, &mut remove_image);
+            field(ui, &t("fields.link"), link, false);
+            ui_kit::setting_row(ui, &t("fields.display_width"), None, |ui| {
+                ui.add(egui::DragValue::new(width).range(16..=MAX_WIDTH).suffix(" px"));
+            });
+        }
+        BlockKind::Photo { image, shape, size } => {
+            image_fields(ui, &lang, image, &mut pick_image, &mut remove_image);
+            choice(ui, "shape", &t("fields.shape"), shape, &[(Shape::Round, t("fields.shape_round")), (Shape::Rounded, t("fields.shape_rounded")), (Shape::Square, t("fields.shape_square"))]);
+            ui_kit::setting_row(ui, &t("fields.size"), None, |ui| {
+                ui.add(egui::DragValue::new(size).range(32..=160).suffix(" px"));
+            });
+            ui.label(Text::Caption.rich(t("fields.photo_help")).color(tk::TEXT_MUTED));
+        }
+        BlockKind::Social { links, size } => {
+            let names: Vec<String> = Network::ALL.iter().map(|n| n.name().to_string()).collect();
+            let mut remove = None;
+            for (k, l) in links.iter_mut().enumerate() {
+                ui.horizontal(|ui| {
+                    let mut ni = Network::ALL.iter().position(|n| *n == l.network).unwrap_or(0);
+                    if ui_kit::select(ui, ("net", k), &mut ni, &names) {
+                        l.network = Network::ALL[ni];
+                    }
+                    if ui_kit::icon_button(ui, ph::X, &t("editor.delete")).clicked() {
+                        remove = Some(k);
+                    }
+                });
+                ui.add(egui::TextEdit::singleline(&mut l.url).font(Text::Mono.font()).hint_text("https://").desired_width(ui.available_width() - 8.0));
+            }
+            if let Some(k) = remove {
+                links.remove(k);
+            }
+            if ui_kit::button_icon(ui, ph::PLUS, &t("fields.add_network"), ButtonKind::Secondary).clicked() {
+                links.push(SocialLink { network: Network::LinkedIn, url: String::new() });
+            }
+            ui_kit::setting_row(ui, &t("fields.size"), None, |ui| {
+                ui.add(egui::DragValue::new(size).range(14..=40).suffix(" px"));
+            });
+        }
+        BlockKind::Separator { style, thickness } => {
+            choice(ui, "sep", &t("fields.separator_style"), style, &[(SeparatorStyle::Line, t("fields.separator_line")), (SeparatorStyle::Space, t("fields.separator_space"))]);
+            if *style == SeparatorStyle::Line {
+                ui_kit::setting_row(ui, &t("fields.thickness"), None, |ui| {
+                    ui.add(egui::DragValue::new(thickness).range(1..=4).suffix(" px"));
+                });
+            }
+        }
+        BlockKind::Button { text, link } => {
+            field(ui, &t("fields.button_text"), text, false);
+            field(ui, &t("fields.link"), link, false);
+            ui.label(Text::Caption.rich(t("fields.button_help")).color(tk::TEXT_MUTED));
+        }
+        BlockKind::Legal { text, size } => {
+            super::area(ui, &t("fields.legal_text"), text);
+            ui_kit::setting_row(ui, &t("fields.size"), None, |ui| {
+                ui.add(egui::DragValue::new(size).range(8..=16).suffix(" px"));
+            });
+        }
+    }
+    if remove_image {
+        if let Some(img) = app.project.signatures[app.active].blocks[i].kind.image_mut() {
+            img.asset = None;
+        }
+    }
+    if pick_image {
+        if let Some(path) = rfd::FileDialog::new().add_filter(lang.t("fields.images"), &["png", "jpg", "jpeg"]).pick_file() {
+            set_image_from(app, &path);
+        }
+    }
+}
+
+/// Champs communs des images : fichier (choisir, retirer), adresse en ligne, texte alternatif.
+fn image_fields(ui: &mut egui::Ui, lang: &crate::lang::Lang, image: &mut crate::model::ImageRef, pick: &mut bool, remove: &mut bool) {
+    ui.label(Text::Label.rich(lang.t("fields.image")).color(tk::TEXT_SECONDARY));
+    ui.horizontal(|ui| {
+        let label = lang.t(if image.asset.is_some() { "fields.image_replace" } else { "image.choose_image" });
+        if ui_kit::button_icon(ui, ph::IMAGE, &label, ButtonKind::Secondary).clicked() {
+            *pick = true;
+        }
+        if image.asset.is_some() && ui_kit::icon_button(ui, ph::X, &lang.t("fields.image_remove")).clicked() {
+            *remove = true;
+        }
+    });
+    ui.label(Text::Caption.rich(lang.t("fields.image_drop")).color(tk::TEXT_MUTED));
+    field(ui, &lang.t("fields.image_url"), &mut image.url, true);
+    ui.label(Text::Caption.rich(lang.t("fields.image_url_help")).color(tk::TEXT_MUTED));
+    field(ui, &lang.t("fields.alt"), &mut image.alt, false);
+}
+
+/// Image du fichier `path` pour le bloc choisi (s'il prend une image).
+fn set_image_from(app: &mut App, path: &std::path::Path) {
+    let Some(i) = selected_index(app) else { return };
+    if app.project.signatures[app.active].blocks[i].kind.image().is_none() {
+        return;
+    }
+    match crate::project::import_image(&mut app.project, path) {
+        Ok(name) => {
+            if let Some(img) = app.project.signatures[app.active].blocks[i].kind.image_mut() {
+                img.asset = Some(name);
+            }
+        }
+        Err(e) => {
+            app.toasts.push(Tone::Error, app.lang.t("fields.image_refused"), e.to_string());
+        }
+    }
+}
