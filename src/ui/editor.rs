@@ -919,10 +919,20 @@ fn block_properties(app: &mut App, ui: &mut egui::Ui, i: usize) {
                 ui.label(Text::Caption.rich(t("fields.web_url_refused")).color(tk::DANGER));
             }
             let before_mode = *mode;
-            choice(ui, "web_mode", &t("fields.web_mode"), mode, &[(model::WebMode::Full, t("fields.web_full")), (model::WebMode::Card, t("fields.web_card")), (model::WebMode::Image, t("fields.web_image"))]);
+            // « Image arrondie » (ancien rendu) seulement pour les blocs qui l'utilisent déjà.
+            let mut modes = vec![(model::WebMode::Full, t("fields.web_full")), (model::WebMode::Card, t("fields.web_card"))];
+            if *mode == model::WebMode::Image {
+                modes.push((model::WebMode::Image, t("fields.web_image")));
+            }
+            choice(ui, "web_mode", &t("fields.web_mode"), mode, &modes);
             if *mode != before_mode {
                 typed_url = true;
             }
+            // Instantané : explication discrète (survol ou clic sur « ? »).
+            ui.horizontal(|ui| {
+                ui.label(Text::Caption.rich(t("fields.web_snapshot")).color(tk::TEXT_MUTED));
+                pe::help_badge(ui, egui::Id::new(("web_snapshot", *width)), &t("fields.web_snapshot_title"), &t("fields.web_snapshot_help"));
+            });
             if *mode == model::WebMode::Full {
                 ui_kit::setting_row(ui, &t("fields.web_caption"), None, |ui| {
                     let label = t(if *caption { "settings.on" } else { "settings.off" });

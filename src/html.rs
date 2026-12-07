@@ -188,7 +188,9 @@ pub fn image_geometry(kind: &BlockKind, column: u32) -> Option<(u32, Crop)> {
         BlockKind::Photo { size, shape, .. } => Some(((*size as u32).clamp(16, column), Crop::Square(*shape))),
         BlockKind::Shape { width, height, shape, .. } => Some(((*width as u32).clamp(4, column.max(4)), Crop::Cover((*height as u32).clamp(4, MAX_SHAPE_HEIGHT), *shape))),
         // Page web : capture au format du cadre ; carte : vignette carrée de la hauteur du cadre.
-        BlockKind::Web { mode: crate::model::WebMode::Image | crate::model::WebMode::Full, width, height, .. } => Some(((*width as u32).clamp(120, column.max(120)), Crop::Cover((*height as u32).clamp(48, MAX_SHAPE_HEIGHT), Shape::Rounded))),
+        BlockKind::Web { mode: crate::model::WebMode::Image, width, height, .. } => Some(((*width as u32).clamp(120, column.max(120)), Crop::Cover((*height as u32).clamp(48, MAX_SHAPE_HEIGHT), Shape::Rounded))),
+        // Complète : la capture remplit toute la case, coins compris.
+        BlockKind::Web { mode: crate::model::WebMode::Full, width, height, .. } => Some(((*width as u32).clamp(120, column.max(120)), Crop::Cover((*height as u32).clamp(48, MAX_SHAPE_HEIGHT), Shape::Square))),
         BlockKind::Web { height, .. } => Some(((*height as u32).clamp(48, MAX_SHAPE_HEIGHT), Crop::Cover((*height as u32).clamp(48, MAX_SHAPE_HEIGHT), Shape::Square))),
         _ => None,
     }
