@@ -8,6 +8,8 @@ et le projet respecte le [Versionnage sémantique](https://semver.org/lang/fr/) 
 
 ## [Non publié]
 
+## [0.1.0] - 2026-12-07
+
 ### Ajouté
 - Première version : éditeur de signatures e-mail par blocs (identité, coordonnées, logo, photo, réseaux sociaux, séparateur, bannière, bouton, mention légale), signatures en onglets, thème commun (couleurs, police sûre avec repli), annuler / rétablir.
 - HTML de messagerie compatible avec tous les clients : tableaux, styles en ligne, images 2×, photo ronde pré-découpée, liens sûrs, version texte brut.
