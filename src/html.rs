@@ -12,11 +12,11 @@
 
 use crate::images::{self, Crop, Rendered};
 use crate::model::{Block, BlockKind, ImageRef, Layout, Prefixes, Project, SeparatorStyle, Shape, Signature};
+#[allow(unused_imports)]
+use crate::model::Background;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
-/// Espace entre deux blocs (px).
-pub const BLOCK_GAP: u32 = 10;
 /// Espace entre la colonne de l'image et le texte (disposition Aside).
 pub const ASIDE_GAP: u32 = 16;
 /// Couleur des filets de séparation et du fond des initiales (neutres, lisibles en clair
@@ -109,7 +109,7 @@ pub fn esc(s: &str) -> String {
 /// `https://` ; tout autre schéma (`javascript:`, `data:`, `file:`…) est refusé.
 pub fn safe_url(raw: &str) -> Option<String> {
     let s = raw.trim();
-    if s.is_empty() || s.chars().any(|c| c.is_whitespace() || c.is_control()) {
+    if s.is_empty() || s.chars().any(|c| c.is_whitespace() || c.is_control() || "\"'<>`\\{}|^".contains(c)) {
         return None;
     }
     let lower = s.to_ascii_lowercase();
@@ -188,7 +188,7 @@ pub fn image_geometry(kind: &BlockKind, column: u32) -> Option<(u32, Crop)> {
         BlockKind::Photo { size, shape, .. } => Some(((*size as u32).clamp(16, column), Crop::Square(*shape))),
         BlockKind::Shape { width, height, shape, .. } => Some(((*width as u32).clamp(4, column.max(4)), Crop::Cover((*height as u32).clamp(4, MAX_SHAPE_HEIGHT), *shape))),
         // Page web : capture au format du cadre ; carte : vignette carrée de la hauteur du cadre.
-        BlockKind::Web { mode: crate::model::WebMode::Image, width, height, .. } => Some(((*width as u32).clamp(120, column.max(120)), Crop::Cover((*height as u32).clamp(48, MAX_SHAPE_HEIGHT), Shape::Rounded))),
+        BlockKind::Web { mode: crate::model::WebMode::Image | crate::model::WebMode::Full, width, height, .. } => Some(((*width as u32).clamp(120, column.max(120)), Crop::Cover((*height as u32).clamp(48, MAX_SHAPE_HEIGHT), Shape::Rounded))),
         BlockKind::Web { height, .. } => Some(((*height as u32).clamp(48, MAX_SHAPE_HEIGHT), Crop::Cover((*height as u32).clamp(48, MAX_SHAPE_HEIGHT), Shape::Square))),
         _ => None,
     }
@@ -206,6 +206,7 @@ struct Ctx<'a> {
 pub fn build(project: &Project, sig: &Signature, mode: ImageMode, cache: &mut ImageCache) -> Output {
     let theme = &project.theme;
     let width = sig.width.min(crate::model::MAX_WIDTH) as u32;
+    let gap = sig.gap.min(crate::model::MAX_GAP) as u32;
     let mut c = Ctx { project, sig, mode, cache, out: Output::default() };
     let mut h = String::new();
     let _ = write!(
@@ -226,25 +227,25 @@ pub fn build(project: &Project, sig: &Signature, mode: ImageMode, cache: &mut Im
         let mut inner = String::new();
         for b in right {
             let frag = block(&mut c, b, rw);
-            push_row(&mut inner, &frag, 1);
+            push_row(&mut inner, &frag, 1, gap);
         }
         let bar = if sig.accent_bar { format!("border-left:2px solid {};", theme.accent.hex()) } else { String::new() };
         let _ = write!(
             h,
-            "<tr><td valign=\"top\" width=\"{aw}\" style=\"width:{aw}px;padding:0 {ASIDE_GAP}px {BLOCK_GAP}px 0;vertical-align:top\">{left}</td><td valign=\"top\" style=\"{bar}padding:0 0 {BLOCK_GAP}px {ASIDE_GAP}px;vertical-align:top\"><table role=\"presentation\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" width=\"100%\" style=\"border-collapse:collapse\">{inner}</table></td></tr>"
+            "<tr><td valign=\"top\" width=\"{aw}\" style=\"width:{aw}px;padding:0 {ASIDE_GAP}px {gap}px 0;vertical-align:top\">{left}</td><td valign=\"top\" style=\"{bar}padding:0 0 {gap}px {ASIDE_GAP}px;vertical-align:top\"><table role=\"presentation\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" width=\"100%\" style=\"border-collapse:collapse\">{inner}</table></td></tr>"
         );
         for b in bottom {
             let frag = block(&mut c, b, width);
-            push_row(&mut h, &frag, 2);
+            push_row(&mut h, &frag, 2, gap);
         }
     } else {
         for b in bottom {
             let frag = block(&mut c, b, width);
-            push_row(&mut h, &frag, 1);
+            push_row(&mut h, &frag, 1, gap);
         }
     }
     h.push_str("</table>");
-    c.out.html = h;
+    c.out.html = wrap_background(&mut c, sig, h, width);
     c.out.text = plain_text(sig);
     c.out
 }
@@ -301,12 +302,59 @@ fn free_rows(c: &mut Ctx, h: &mut String, f: &crate::layout::Free) {
 }
 
 /// Ligne de tableau d'un bloc (rien pour un bloc vide).
-fn push_row(h: &mut String, frag: &str, colspan: u32) {
+fn push_row(h: &mut String, frag: &str, colspan: u32, gap: u32) {
     if frag.is_empty() {
         return;
     }
     let span = if colspan > 1 { format!(" colspan=\"{colspan}\"") } else { String::new() };
-    let _ = write!(h, "<tr><td{span} style=\"padding:0 0 {BLOCK_GAP}px 0\">{frag}</td></tr>");
+    let _ = write!(h, "<tr><td{span} style=\"padding:0 0 {gap}px 0\">{frag}</td></tr>");
+}
+
+/// Marge et fond autour de la signature : une cellule avec `padding`, `bgcolor` et, pour
+/// une image de fond, l'attribut `background` et `background-image` (couleur de repli pour
+/// Outlook classique, qui n'affiche pas les images de fond). Sans marge ni fond : tel quel.
+fn wrap_background(c: &mut Ctx, sig: &Signature, inner: String, width: u32) -> String {
+    use crate::model::Background;
+    let pad = sig.padding.min(crate::model::MAX_PADDING) as u32;
+    let (attrs, css) = match &sig.background {
+        Background::None => (String::new(), String::new()),
+        Background::Color(col) => (format!(" bgcolor=\"{}\"", col.hex()), format!("background-color:{};", col.hex())),
+        Background::Image { image, fallback } => {
+            let src = background_src(c, image, width + 2 * pad);
+            match src {
+                // Adresse sûre seulement (ni guillemet ni parenthèse : elle ne peut pas sortir
+                // de `url(...)` ni de l'attribut).
+                Some(u) if !u.contains(['"', '\'', '(', ')', '<', '>', '\\']) => (
+                    format!(" bgcolor=\"{}\" background=\"{}\"", fallback.hex(), esc(&u)),
+                    format!("background-color:{};background-image:url({});background-size:cover;background-position:center;", fallback.hex(), esc(&u)),
+                ),
+                _ => (format!(" bgcolor=\"{}\"", fallback.hex()), format!("background-color:{};", fallback.hex())),
+            }
+        }
+    };
+    if pad == 0 && attrs.is_empty() {
+        return inner;
+    }
+    let total = width + 2 * pad;
+    format!("<table role=\"presentation\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" width=\"{total}\" style=\"width:{total}px;border-collapse:collapse\"><tr><td{attrs} style=\"{css}padding:{pad}px\">{inner}</td></tr></table>")
+}
+
+/// Source de l'image de fond selon le mode (adresse en ligne, intégrée ou fichier).
+fn background_src(c: &mut Ctx, image: &ImageRef, width: u32) -> Option<String> {
+    let url = image.url.trim();
+    let linked = (url.starts_with("https://") || url.starts_with("http://")).then(|| url.to_string());
+    let rendered = image.asset.as_deref().and_then(|a| c.cache.get(c.project, a, width, Crop::Fit, 100).cloned());
+    match (c.mode, linked, rendered) {
+        (ImageMode::Linked, Some(u), _) => Some(u),
+        (ImageMode::Folder, _, Some(r)) => {
+            let name = format!("images/fond.{}", r.ext());
+            c.out.files.push((name.clone(), r.bytes.clone()));
+            Some(name)
+        }
+        (_, _, Some(r)) => Some(r.data_uri()),
+        (_, Some(u), None) => Some(u),
+        _ => None,
+    }
 }
 
 /// Lien autour d'un contenu, si l'adresse est acceptée.
@@ -470,7 +518,7 @@ fn block(c: &mut Ctx, b: &Block, column: u32) -> String {
             let img = format!("<img src=\"{}\" width=\"{}\" height=\"{}\" alt=\"{}\" style=\"display:block;border:0;width:{}px;height:{}px;\">", esc(&src), r.width, r.height, esc(content), r.width, r.height);
             link(content, "text-decoration:none", &img)
         }
-        BlockKind::Web { url, mode, width, height, live, image, title, description } => {
+        BlockKind::Web { url, mode, width, height, live, image, title, description, caption } => {
             let Some(page) = crate::web::page_url(url) else { return String::new() };
             let Some((iw, crop)) = image_geometry(&b.kind, column) else { return String::new() };
             // Mise à jour automatique : l'image publiée par le site, relue à chaque ouverture.
@@ -484,6 +532,15 @@ fn block(c: &mut Ctx, b: &Block, column: u32) -> String {
             let host = page.split('/').nth(2).unwrap_or_default().to_string();
             match mode {
                 crate::model::WebMode::Image => img.map(|i| link(&page, "text-decoration:none", &i)).unwrap_or_default(),
+                crate::model::WebMode::Full => {
+                    let Some(i) = img else { return String::new() };
+                    let mut s = link(&page, "text-decoration:none", &i);
+                    if *caption {
+                        let t = if title.trim().is_empty() { host.clone() } else { format!("{} · {}", title.trim(), host) };
+                        let _ = write!(s, "<div style=\"padding-top:4px;font-size:12px;color:{muted}\">{}</div>", link(&page, &format!("color:{muted};text-decoration:none"), &esc(&t)));
+                    }
+                    s
+                }
                 crate::model::WebMode::Card => {
                     let w = (*width as u32).clamp(160, column.max(160));
                     let h = (*height as u32).clamp(48, MAX_SHAPE_HEIGHT);
@@ -611,7 +668,7 @@ mod tests {
     use crate::model::{Kind, Network, SocialLink};
 
     fn project() -> Project {
-        Project::default()
+        crate::model::test_project()
     }
 
     #[test]
@@ -680,7 +737,7 @@ mod tests {
         let mut bytes = std::io::Cursor::new(Vec::new());
         image::DynamicImage::ImageRgba8(img).write_to(&mut bytes, image::ImageFormat::Png).unwrap();
         p.images.insert("logo".into(), bytes.into_inner());
-        let mut logo = p.new_block(Kind::Logo);
+        let mut logo = p.new_block(Kind::Logo, &crate::model::test_tr());
         if let BlockKind::Logo { image, .. } = &mut logo.kind {
             image.asset = Some("logo".into());
         }
@@ -697,7 +754,7 @@ mod tests {
     #[test]
     fn shapes_are_colored_cells_or_images_cut_to_the_frame() {
         let mut p = project();
-        let mut shape = p.new_block(Kind::Shape);
+        let mut shape = p.new_block(Kind::Shape, &crate::model::test_tr());
         let id = shape.id;
         p.signatures[0].blocks.push(shape.clone());
         let out = build(&p, &p.signatures[0], ImageMode::Folder, &mut ImageCache::default());
@@ -734,10 +791,10 @@ mod tests {
     #[test]
     fn block_color_and_opacity_are_baked_into_the_html() {
         let mut p = project();
-        let mut t = p.new_block(Kind::Text);
+        let mut t = p.new_block(Kind::Text, &crate::model::test_tr());
         t.style = crate::model::BlockStyle { color: Some(crate::model::Rgb(0, 0, 0)), opacity: 50 };
         p.signatures[0].blocks.push(t);
-        let mut q = p.new_block(Kind::Qr);
+        let mut q = p.new_block(Kind::Qr, &crate::model::test_tr());
         if let BlockKind::Qr { content, .. } = &mut q.kind {
             *content = "tel:+41211234567".into();
         }

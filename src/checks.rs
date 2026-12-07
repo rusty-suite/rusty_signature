@@ -68,6 +68,13 @@ pub fn run(project: &Project, sig: &Signature, client: Option<Client>, cache: &m
     v.extend(image_checks(project, sig, &out, &embedded, client, cache));
     v.extend(link_checks(sig));
     v.extend(text_checks(project, sig));
+    // Image de fond : Outlook classique ne l'affiche pas (couleur de repli) ; sans adresse
+    // en ligne, Gmail ne l'affiche pas non plus.
+    if let crate::model::Background::Image { image, .. } = &sig.background {
+        let online = image.url.trim().starts_with("https://") || image.url.trim().starts_with("http://");
+        let level = if client.is_some_and(Client::blocks_embedded_images) && !online { Level::Error } else { Level::Warning };
+        v.push(Check::new(level, "checks.bg_image", if online { "checks.bg_image_detail" } else { "checks.bg_image_no_url" }, None));
+    }
     // Disposition libre : blocs posés l'un sur l'autre (impossible dans un tableau : décalés).
     if sig.layout == crate::model::Layout::Free {
         let f = crate::layout::free(sig, &project.theme, |b, w| html::image_height(project, cache, b, w));
@@ -224,11 +231,11 @@ fn text_checks(project: &Project, sig: &Signature) -> Vec<Check> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Kind, Theme};
+    use crate::model::Kind;
 
     #[test]
     fn default_signature_has_no_problem() {
-        let p = Project::default();
+        let p = crate::model::test_project();
         let checks = run(&p, &p.signatures[0], None, &mut ImageCache::default());
         assert_eq!(problems(&checks), 0, "{checks:#?}");
         assert!(checks.iter().any(|c| c.title == "checks.links_ok"));
@@ -236,7 +243,8 @@ mod tests {
 
     #[test]
     fn broken_links_fonts_and_width_are_reported() {
-        let mut p = Project { theme: Theme { fonts: vec!["Inter".into()], ..Default::default() }, ..Default::default() };
+        let mut p = crate::model::test_project();
+        p.theme.fonts = vec!["Inter".into()];
         let sig = &mut p.signatures[0];
         sig.width = 700;
         if let BlockKind::Contact { website, phone, .. } = &mut sig.blocks[2].kind {
@@ -253,12 +261,12 @@ mod tests {
 
     #[test]
     fn gmail_refuses_embedded_images() {
-        let mut p = Project::default();
+        let mut p = crate::model::test_project();
         let img = image::RgbaImage::from_pixel(8, 8, image::Rgba([250, 250, 250, 255]));
         let mut bytes = std::io::Cursor::new(Vec::new());
         image::DynamicImage::ImageRgba8(img).write_to(&mut bytes, image::ImageFormat::Png).unwrap();
         p.images.insert("a".into(), bytes.into_inner());
-        let mut logo = p.new_block(Kind::Logo);
+        let mut logo = p.new_block(Kind::Logo, &crate::model::test_tr());
         if let BlockKind::Logo { image, .. } = &mut logo.kind {
             image.asset = Some("a".into());
             image.alt = "Logo".into();

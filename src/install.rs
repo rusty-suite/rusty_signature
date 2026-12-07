@@ -142,7 +142,6 @@ pub fn export_folder(dir: &Path, title: &str, out: &Output) -> std::io::Result<(
 mod tests {
     use super::*;
     use crate::html::ImageCache;
-    use crate::model::Project;
 
     #[test]
     fn every_destination_has_steps_and_a_default_image_mode() {
@@ -157,7 +156,7 @@ mod tests {
     fn folder_export_writes_html_text_and_images() {
         let dir = std::env::temp_dir().join(format!("rusty_signature_export_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let p = Project::default();
+        let p = crate::model::test_project();
         let out = html::build(&p, &p.signatures[0], ImageMode::Folder, &mut ImageCache::default());
         export_folder(&dir, "Signature", &out).unwrap();
         let page = std::fs::read_to_string(dir.join("signature.html")).unwrap();

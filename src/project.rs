@@ -140,7 +140,8 @@ pub fn load(dir: &Path) -> Result<Project, Error> {
         }
     }
     if p.signatures.is_empty() {
-        p.add_signature("Signature", &[crate::model::Kind::Identity, crate::model::Kind::Contact]);
+        // Projet sans signature (fichier modifié à la main) : une signature vide.
+        p.push_signature("Signature", crate::model::Layout::Stacked, Vec::new());
     }
     p.repair_ids();
     Ok(p)
@@ -203,15 +204,15 @@ mod tests {
     #[test]
     fn project_round_trips_with_images() {
         let dir = temp("roundtrip");
-        let mut p = Project::default();
+        let mut p = crate::model::test_project();
         let name = add_image(&mut p, png()).unwrap();
         assert_eq!(add_image(&mut p, png()).unwrap(), name, "même image réutilisée");
-        let mut logo = p.new_block(Kind::Logo);
+        let mut logo = p.new_block(Kind::Logo, &crate::model::test_tr());
         if let BlockKind::Logo { image, .. } = &mut logo.kind {
             image.asset = Some(name.clone());
         }
         p.signatures[0].blocks.push(logo);
-        p.add_signature("Réponse courte", &[Kind::Identity]);
+        p.add_signature("Réponse courte", &[Kind::Identity], &crate::model::test_tr());
         save(&p, &dir).unwrap();
         let back = load(&dir).unwrap();
         assert_eq!(back.signatures, p.signatures);
@@ -236,8 +237,8 @@ mod tests {
         }
         assert!(valid_asset_name("img-12.png"));
         let dir = temp("hostile");
-        let mut p = Project::default();
-        let mut logo = p.new_block(Kind::Logo);
+        let mut p = crate::model::test_project();
+        let mut logo = p.new_block(Kind::Logo, &crate::model::test_tr());
         if let BlockKind::Logo { image, .. } = &mut logo.kind {
             image.asset = Some("../../secret.png".into());
         }
@@ -253,7 +254,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join(MAIN), "version = 99\n").unwrap();
         assert!(matches!(load(&dir), Err(Error::TooNew(99))));
-        let mut p = Project::default();
+        let mut p = crate::model::test_project();
         assert!(add_image(&mut p, b"<svg></svg>".to_vec()).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -8,6 +8,23 @@ et le projet respecte le [Versionnage sémantique](https://semver.org/lang/fr/) 
 
 ## [Non publié]
 
+### Ajouté
+- **Modèles de signature** : Classique, Minimal, Entreprise, Carte de visite, Moderne, Promotion — bouton « + » des onglets et Bibliothèque (aperçu, « Créer cette signature ») ; chacun se termine par la mention discrète « Créée avec Rusty Suite » (lien vers rusty-suite.com), que l'on peut retirer comme tout élément.
+- **Marges** : autour de la signature et entre les éléments, réglables, et « Retirer les marges ».
+- **Fond de la signature** : transparent (celui du message), couleur, ou image avec couleur de repli (Outlook classique) ; le vérificateur le signale.
+- **Raccourcis** : Ctrl+Z / Ctrl+Y (et Ctrl+Maj+Z) partout, y compris depuis un champ ; Ctrl+N nouvelle signature, Ctrl+O ouvrir, Ctrl+Tab / Ctrl+Maj+Tab signature suivante / précédente, Ctrl+C / Ctrl+X / Ctrl+V copier, couper, coller un élément (aussi d'une fenêtre à l'autre), Retour arrière pour supprimer, Échap pour ne plus rien choisir, flèches pour déplacer l'élément en disposition libre (Maj : 1 px). Liste complète avec F1.
+- **Page web, rendu « Complète »** : l'image d'aperçu de la page remplit tout le cadre (sinon une capture), légende facultative dessous.
+- Page web : l'adresse est lue toute seule quand la saisie s'arrête, les redirections sont suivies et le champ reçoit l'adresse finale.
+
+### Modifié
+- Textes d'exemple et noms par défaut traduits dans les 7 langues (plus de texte français écrit dans le programme) ; description du programme en anglais.
+
+### Sécurité
+- Page web : protection contre l'injection de code — textes lus sur la page débarrassés des balises, caractères de contrôle et d'inversion d'écriture, puis échappés ; adresses d'images limitées à http(s), sans identifiants ni caractères pouvant sortir d'un attribut ; adresses de liens refusées si elles contiennent ces caractères ; capture faite sans extensions, synchronisation ni réseau d'arrière-plan du navigateur.
+
+### Corrigé
+- Ctrl+Z ne faisait rien quand un champ de texte avait le focus ; Ctrl+Maj+Z était lu comme Ctrl+Z.
+
 ## [0.2.0] - 2026-12-07
 
 ### Ajouté

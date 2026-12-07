@@ -8,6 +8,13 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+/// Traduction d'une clé de texte (`Lang::t`) : les contenus d'exemple et les noms par
+/// défaut viennent du pack de langue, jamais du code.
+pub type Tr<'a> = &'a dyn Fn(&str) -> String;
+
+/// Lien de la mention « Créée avec Rusty Suite ».
+pub const SUITE_URL: &str = "https://rusty-suite.com";
+
 /// Version du format du projet (champ `version` de `projet.toml`).
 pub const FORMAT_VERSION: u32 = 1;
 /// Largeur par défaut d'une signature (px) ; 600 au plus (fiche 07).
@@ -180,10 +187,40 @@ pub struct Signature {
     pub accent_bar: bool,
     #[serde(default)]
     pub blocks: Vec<Block>,
+    /// Marge intérieure autour de la signature (px ; 0 : aucune).
+    #[serde(default)]
+    pub padding: u16,
+    /// Espace entre deux blocs (px).
+    #[serde(default = "default_gap")]
+    pub gap: u16,
+    /// Fond : transparent (celui du message), couleur ou image.
+    #[serde(default)]
+    pub background: Background,
+}
+
+/// Espace par défaut entre deux blocs (px).
+pub const DEFAULT_GAP: u16 = 10;
+pub const MAX_PADDING: u16 = 48;
+pub const MAX_GAP: u16 = 40;
+
+fn default_gap() -> u16 {
+    DEFAULT_GAP
 }
 
 fn yes() -> bool {
     true
+}
+
+/// Fond de la signature.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum Background {
+    /// Transparent : le fond du message (clair ou sombre) apparaît.
+    #[default]
+    None,
+    Color(Rgb),
+    /// Image qui couvre la signature ; `fallback` : couleur des clients qui n'affichent pas
+    /// les images de fond (Outlook classique).
+    Image { image: ImageRef, fallback: Rgb },
 }
 
 /// Un bloc de la signature.
@@ -382,7 +419,19 @@ pub enum BlockKind {
     /// Page d'un site : capture (image) ou carte (titre, description, aperçu), dans un cadre
     /// `width` × `height`. `live` : l'image vient du site à chaque ouverture du message
     /// (adresse `image.url`), elle suit donc les changements du site.
-    Web { url: String, mode: WebMode, width: u16, height: u16, live: bool, image: ImageRef, title: String, description: String },
+    Web {
+        url: String,
+        mode: WebMode,
+        width: u16,
+        height: u16,
+        live: bool,
+        image: ImageRef,
+        title: String,
+        description: String,
+        /// Rendu « Complète » : ligne de légende (titre · site) sous l'image.
+        #[serde(default = "yes")]
+        caption: bool,
+    },
 }
 
 /// Rendu d'un bloc Page web.
@@ -393,6 +442,8 @@ pub enum WebMode {
     Image,
     /// Carte : aperçu, titre, description.
     Card,
+    /// Complète : l'image de la page remplit tout le cadre (légende facultative dessous).
+    Full,
 }
 
 /// Genre d'un bloc, sans contenu : palette d'insertion, libellés, icônes.
@@ -464,14 +515,14 @@ impl Kind {
         }
     }
 
-    /// Contenu d'exemple d'un nouveau bloc (textes entre crochets à remplacer).
-    pub fn sample(self) -> BlockKind {
+    /// Contenu d'exemple d'un nouveau bloc (textes du pack de langue, entre crochets à remplacer).
+    pub fn sample(self, t: Tr) -> BlockKind {
         match self {
-            Kind::Identity => BlockKind::Identity { first: "[Prénom]".into(), last: "[Nom]".into(), job: "[Fonction]".into(), department: String::new(), company: "[Société]".into() },
+            Kind::Identity => BlockKind::Identity { first: t("sample.first_name"), last: t("sample.last_name"), job: t("sample.job"), department: String::new(), company: t("sample.company") },
             Kind::Contact => BlockKind::Contact {
                 phone: "+41 00 000 00 00".into(),
                 mobile: String::new(),
-                email: "prenom.nom@example.com".into(),
+                email: t("sample.email"),
                 website: "www.example.com".into(),
                 address: String::new(),
                 prefixes: Prefixes::Letter,
@@ -485,13 +536,10 @@ impl Kind {
             },
             Kind::Separator => BlockKind::Separator { style: SeparatorStyle::Line, thickness: 1 },
             Kind::Banner => BlockKind::Banner { image: ImageRef::default(), link: String::new(), width: 560 },
-            Kind::Button => BlockKind::Button { text: "[Prendre rendez-vous]".into(), link: "https://www.example.com".into() },
-            Kind::Legal => BlockKind::Legal {
-                text: "Ce message et ses pièces jointes sont confidentiels et réservés à leurs destinataires. Si vous l'avez reçu par erreur, merci d'en informer l'expéditeur et de le supprimer.".into(),
-                size: 10,
-            },
-            Kind::Text => BlockKind::Text { text: "[Votre slogan ou vos horaires]".into(), size: 13, bold: false, align: Align::Left, link: String::new() },
-            Kind::Web => BlockKind::Web { url: "https://www.example.com".into(), mode: WebMode::Card, width: 360, height: 96, live: false, image: ImageRef::default(), title: String::new(), description: String::new() },
+            Kind::Button => BlockKind::Button { text: t("sample.button"), link: "https://www.example.com".into() },
+            Kind::Legal => BlockKind::Legal { text: t("sample.legal"), size: 10 },
+            Kind::Text => BlockKind::Text { text: t("sample.text"), size: 13, bold: false, align: Align::Left, link: String::new() },
+            Kind::Web => BlockKind::Web { url: "https://www.example.com".into(), mode: WebMode::Card, width: 360, height: 96, live: false, image: ImageRef::default(), title: String::new(), description: String::new(), caption: true },
             Kind::Qr => BlockKind::Qr { content: "https://www.example.com".into(), size: 80, url: String::new() },
             Kind::Shape => BlockKind::Shape { shape: Shape::Rounded, width: 120, height: 60, fill: Rgb(0xC2, 0x5A, 0x1C), image: ImageRef::default(), link: String::new() },
         }
@@ -585,11 +633,10 @@ pub struct Project {
     pub images: BTreeMap<String, Vec<u8>>,
 }
 
+/// Projet vide (aucune signature) ; `Project::new` crée le projet d'exemple.
 impl Default for Project {
     fn default() -> Self {
-        let mut p = Project { version: FORMAT_VERSION, theme: Theme::default(), signatures: Vec::new(), next_id: 1, images: BTreeMap::new() };
-        p.add_signature("Signature principale", &[Kind::Photo, Kind::Identity, Kind::Contact, Kind::Social, Kind::Separator, Kind::Legal]);
-        p
+        Project { version: FORMAT_VERSION, theme: Theme::default(), signatures: Vec::new(), next_id: 1, images: BTreeMap::new() }
     }
 }
 
@@ -600,16 +647,38 @@ impl Project {
         id
     }
 
-    /// Nouveau bloc d'exemple.
-    pub fn new_block(&mut self, kind: Kind) -> Block {
-        Block { id: self.new_id(), locked: false, pos: None, style: BlockStyle::default(), kind: kind.sample() }
+    /// Projet d'exemple : une signature faite du premier modèle.
+    pub fn new(t: Tr) -> Self {
+        let mut p = Project::default();
+        crate::templates::add(&mut p, crate::templates::DEFAULT, t);
+        p
     }
 
-    /// Ajoute une signature avec les blocs d'exemple donnés ; renvoie son indice.
-    pub fn add_signature(&mut self, name: &str, kinds: &[Kind]) -> usize {
-        let blocks = kinds.iter().map(|k| self.new_block(*k)).collect();
+    /// Nouveau bloc d'exemple.
+    pub fn new_block(&mut self, kind: Kind, t: Tr) -> Block {
+        Block { id: self.new_id(), locked: false, pos: None, style: BlockStyle::default(), kind: kind.sample(t) }
+    }
+
+    /// Mention « Créée avec Rusty Suite » (bloc de texte discret, lien vers le site).
+    pub fn credit_block(&mut self, t: Tr) -> Block {
+        let muted = self.theme.muted;
+        let mut b = self.new_block(Kind::Text, t);
+        b.kind = BlockKind::Text { text: t("sample.credit"), size: 10, bold: false, align: Align::Left, link: SUITE_URL.into() };
+        b.style.color = Some(muted);
+        b
+    }
+
+    /// Ajoute une signature avec les blocs d'exemple donnés ; renvoie son indice (tests).
+    #[cfg(test)]
+    pub fn add_signature(&mut self, name: &str, kinds: &[Kind], t: Tr) -> usize {
+        let blocks = kinds.iter().map(|k| self.new_block(*k, t)).collect();
+        self.push_signature(name, Layout::Aside, blocks)
+    }
+
+    /// Ajoute une signature faite des blocs donnés ; renvoie son indice.
+    pub fn push_signature(&mut self, name: &str, layout: Layout, blocks: Vec<Block>) -> usize {
         let id = self.new_id();
-        self.signatures.push(Signature { id, name: name.into(), width: DEFAULT_WIDTH, layout: Layout::Aside, accent_bar: true, blocks });
+        self.signatures.push(Signature { id, name: name.into(), width: DEFAULT_WIDTH, layout, accent_bar: true, blocks, padding: 0, gap: DEFAULT_GAP, background: Background::None });
         self.signatures.len() - 1
     }
 
@@ -629,6 +698,19 @@ impl Project {
             }
         }
     }
+}
+
+/// Traducteur des tests : textes du pack français intégré.
+#[cfg(test)]
+pub fn test_tr() -> impl Fn(&str) -> String {
+    let lang = crate::lang::load(&std::env::temp_dir().join("rusty_signature_test_tr"), "FR_fr");
+    move |k: &str| lang.t(k)
+}
+
+/// Projet d'exemple des tests.
+#[cfg(test)]
+pub fn test_project() -> Project {
+    Project::new(&test_tr())
 }
 
 #[cfg(test)]
@@ -671,7 +753,7 @@ mod tests {
 
     #[test]
     fn default_project_has_unique_ids() {
-        let mut p = Project::default();
+        let mut p = test_project();
         let ids: Vec<u64> = p.signatures[0].blocks.iter().map(|b| b.id).collect();
         let mut sorted = ids.clone();
         sorted.dedup();
