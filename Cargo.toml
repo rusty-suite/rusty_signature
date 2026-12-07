@@ -15,8 +15,9 @@ path = "src/main.rs"
 eframe = { version = "0.31", features = ["default"] }
 egui = "0.31"
 # Charte Rusty Suite : thème, composants, logo, langues, mise à jour (version épinglée)
-rusty_ui = { git = "https://github.com/rusty-suite/rusty_kit", tag = "v0.17.0" }
-rusty_core = { git = "https://github.com/rusty-suite/rusty_kit", tag = "v0.17.0" }
+# Charte Rusty Suite : thème, composants, logo, langues, mise à jour (version épinglée)
+rusty_ui = { git = "https://github.com/rusty-suite/rusty_kit", tag = "v0.18.0" }
+rusty_core = { git = "https://github.com/rusty-suite/rusty_kit", tag = "v0.18.0" }
 log = "0.4"
 serde = { version = "1", features = ["derive"] }
 toml = "0.8"
@@ -25,6 +26,10 @@ rfd = "0.15"
 # Images de la signature : lecture, rendu 2×, PNG (transparence) ou JPEG (photos).
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 base64 = "0.22"
+# Codes QR produits sur ce poste (aucun service en ligne).
+qrcode = { version = "0.14", default-features = false }
+# Bloc « Page web » : lecture de la page (titre, description, image d'aperçu).
+ureq = "2"
 # Copie de la signature en texte riche (HTML + texte brut) dans le presse-papiers.
 arboard = "3"
 # « Ouvrir dans le navigateur » : rendu réel du HTML produit.

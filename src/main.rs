@@ -17,6 +17,8 @@ mod images;
 mod install;
 mod keys;
 mod lang;
+mod web;
+mod layout;
 mod model;
 mod project;
 mod render;

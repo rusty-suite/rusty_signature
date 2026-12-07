@@ -16,8 +16,17 @@ signée, portable).
 | **Aperçu** | La signature dans un faux message, par client, en clair ou en sombre (mobile : colonnes empilées), et la liste des vérifications |
 | **Installer** | Copier (texte riche), nouveau Outlook, Gmail, Apple Mail (copie guidée), Thunderbird (fichier), export en dossier HTML |
 
-Blocs : identité, coordonnées, logo, photo, réseaux sociaux, séparateur, bannière, bouton,
-mention légale.
+Blocs : identité, coordonnées, texte, logo, photo, réseaux sociaux, séparateur, bannière,
+bouton, mention légale, forme, code QR, page web.
+
+Sur la feuille : glisser un élément pour le placer librement (grille de 8 px), tirer ses
+coins pour le redimensionner, clic droit pour sa couleur et sa transparence, déposer une
+image sur un objet pour l'y mettre.
+
+**Page web** : les clients e-mail n'acceptent pas les pages vivantes ; le bloc montre une
+capture de la page (faite sur ce poste par Edge, Chrome ou Chromium) ou une carte (titre,
+description, image d'aperçu). Avec la **mise à jour automatique**, l'image vient du site à
+chaque ouverture du message : quand le site la change, les messages déjà envoyés aussi.
 
 ## HTML produit
 
@@ -51,8 +60,8 @@ le dossier de données du programme (`rusty_signature-data`, à côté de l'exé
 
 ## Prochaines versions
 
-Selon les maquettes : mode **Image** (recadrage, masque, rendre une couleur transparente,
-bords adoucis, gomme), mode **Texte** (polices importées et repli), bibliothèque de blocs
+Selon les maquettes : mode **Image** (rendre une couleur transparente, bords adoucis,
+gomme), mode **Texte** (polices importées et repli), bibliothèque de blocs
 personnels et variables, installation directe dans Outlook classique, génération d'équipe
 depuis un tableau CSV.
 

@@ -8,9 +8,10 @@
 use super::{choice, field};
 use crate::app::{App, Section};
 use crate::checks;
-use crate::model::{Block, BlockKind, Kind, Layout, Network, Prefixes, Rgb, SeparatorStyle, Shape, SocialLink, MAX_WIDTH, SAFE_FONTS};
+use crate::model::{self, Align, Block, BlockKind, Kind, Layout, Pos, Network, Prefixes, Rgb, SeparatorStyle, Shape, SocialLink, MAX_WIDTH, SAFE_FONTS};
 use crate::render::{self, Options};
 use rusty_ui::icons::phosphor as ph;
+use rusty_ui::canvas;
 use rusty_ui::page_editor::{self as pe, DocTab, OutlineEntry, TabTexts, Zoom, ZoomTexts};
 use rusty_ui::panes::{self, Side, Width};
 use rusty_ui::{self as ui_kit, tokens as tk, ButtonKind, Text, Tone};
@@ -27,10 +28,10 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         panes::side_column(ui, "sig_props", Side::Right, Width::Fixed(tk::PROPS_WIDTH), tk::BG_WINDOW, |ui| properties(app, ui));
         panes::center_area(ui, tk::BG_PANEL, 0.0, |ui| sheet(app, ui));
     });
-    // Fichier image déposé sur la fenêtre : image du bloc choisi.
+    // Fichier image déposé : sur l'objet visé (voir `handle_drop`).
     let dropped: Vec<std::path::PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
     if let Some(path) = dropped.first() {
-        set_image_from(app, path);
+        handle_drop(app, path);
     }
 }
 
@@ -109,8 +110,17 @@ fn delete_selected(app: &mut App) {
 
 /// Insère un bloc après le bloc choisi (à la fin sans choix) et le choisit.
 pub fn insert(app: &mut App, kind: Kind) {
-    let block = app.project.new_block(kind);
+    let mut block = app.project.new_block(kind);
+    let id = block.id;
+    // Disposition libre : sous le bloc le plus bas.
+    if let Some(sig) = app.current().filter(|s| s.layout == Layout::Free) {
+        block.pos = Some(crate::layout::below_all(sig, &app.project.theme));
+    }
     insert_block(app, block);
+    // Page web : lecture tout de suite.
+    if kind == Kind::Web {
+        app.start_web_fetch(id);
+    }
 }
 
 pub fn insert_block(app: &mut App, block: Block) {
@@ -233,27 +243,98 @@ fn sheet(app: &mut App, ui: &mut egui::Ui) {
         // Fond de la feuille et du bloc choisi dessinés sous la signature (taille connue après).
         let (shadow, paper, highlight) = (painter.add(egui::Shape::Noop), painter.add(egui::Shape::Noop), painter.add(egui::Shape::Noop));
         let pad = SHEET_PAD * scale;
-        let painted = render::paint(ui.ctx(), &painter, origin + egui::vec2(pad, pad), scale, &app.project, &sig, &mut app.cache, &mut app.textures, Options::default());
-        let rect = egui::Rect::from_min_size(origin, egui::vec2(sheet_w, painted.size.y + 2.0 * pad));
+        let content = origin + egui::vec2(pad, pad);
+        let painted = render::paint(ui.ctx(), &painter, content, scale, &app.project, &sig, &mut app.cache, &mut app.textures, Options::default());
+        // En disposition libre, la feuille laisse de la place sous le dernier bloc pour en poser d'autres.
+        let extra = if sig.layout == Layout::Free { 80.0 * scale } else { 0.0 };
+        let rect = egui::Rect::from_min_size(origin, egui::vec2(sheet_w, painted.size.y + 2.0 * pad + extra));
         painter.set(shadow, egui::Shape::rect_filled(rect.translate(egui::vec2(2.0, 3.0)), 2.0, ui_kit::theme::black(0.35)));
         painter.set(paper, egui::Shape::rect_filled(rect, 2.0, tk::PAPER));
-        let response = ui.allocate_rect(rect, egui::Sense::click());
-        if let Some(sel) = app.selected.and_then(|id| painted.blocks.iter().find(|(b, _)| *b == id)) {
-            let r = sel.1.expand(4.0 * scale);
+        let response = ui.allocate_rect(rect, egui::Sense::click_and_drag());
+        // Places dessinées : reprises si la disposition passe à « Libre » depuis le panneau.
+        app.last_painted = (painted.blocks.clone(), content, scale);
+        // Point de la signature (px) sous une position écran.
+        let to_sig = |p: egui::Pos2| (p - content) / scale;
+        let under = |p: egui::Pos2| painted.blocks.iter().filter(|(_, r)| r.expand(4.0).contains(p)).min_by(|a, b| a.1.area().total_cmp(&b.1.area())).map(|(id, _)| *id);
+        let selected_rect = app.selected.and_then(|id| painted.blocks.iter().find(|(b, _)| *b == id)).map(|(_, r)| *r);
+        if let Some(r) = selected_rect {
+            let r = r.expand(4.0 * scale);
             painter.set(highlight, egui::Shape::rect_filled(r, 3.0, tk::PAPER_EDIT));
             pe::paper_selection(&painter, r, 0.0);
         }
-        // Survol : main sur les blocs.
-        if let Some(pos) = response.hover_pos() {
-            if painted.blocks.iter().any(|(_, r)| r.expand(4.0).contains(pos)) {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+
+        // ── Déplacer : glisser un bloc (la signature passe en disposition libre) ──
+        if response.drag_started() && app.gesture.is_none() {
+            if let Some((p, id)) = response.interact_pointer_pos().and_then(|p| under(p).map(|id| (p, id))) {
+                ensure_free(app, &painted.blocks, content, scale);
+                let pos = block_pos(app, id).unwrap_or_default();
+                app.selected = Some(id);
+                app.gesture = Some(Gesture::Move { id, grab: to_sig(p) - egui::vec2(pos.x as f32, pos.y as f32) });
             }
         }
-        if response.clicked() {
-            let pos = response.interact_pointer_pos();
-            // Le bloc le plus petit sous le pointeur (blocs voisins qui se touchent).
-            app.selected = pos.and_then(|p| painted.blocks.iter().filter(|(_, r)| r.expand(4.0).contains(p)).min_by(|a, b| a.1.area().total_cmp(&b.1.area())).map(|(id, _)| *id));
+        if let (Some(Gesture::Move { id, grab }), Some(p)) = (app.gesture, response.interact_pointer_pos()) {
+            if response.dragged() {
+                let at = to_sig(p) - grab;
+                let width = sig.width;
+                if let Some(b) = block_mut(app, id) {
+                    b.pos = Some(Pos::snapped(at.x, at.y, width));
+                }
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+            }
         }
+
+        // ── Redimensionner : poignées aux coins du bloc choisi ──
+        if let (Some(id), Some(r)) = (app.selected, selected_rect) {
+            let resizable = block_mut(app, id).and_then(|b| b.kind.size()).is_some();
+            if resizable {
+                if let Some(rz) = canvas::resize_handles(ui, egui::Id::new(("sig_resize", id)), r.expand(4.0 * scale)) {
+                    resize(app, id, rz, scale, &painted.blocks, content);
+                }
+            }
+        }
+        if !response.dragged() && !ui.ctx().input(|i| i.pointer.any_down()) {
+            app.gesture = None;
+        }
+
+        // ── Grille et mesure pendant un geste ──
+        if let Some(g) = app.gesture {
+            let step = model::GRID as f32 * scale;
+            canvas::snap_grid(&painter, rect.shrink(2.0), content, step, 5);
+            let tip = match g {
+                Gesture::Move { id, .. } => block_pos(app, id).map(|p| format!("x {} · y {}", p.x, p.y)),
+                Gesture::Resize { id, .. } => block_mut(app, id).and_then(|b| b.kind.size()).map(|(w, h, _)| if h == 0 { format!("{w} px") } else { format!("{w} × {h}") }),
+            };
+            if let (Some(t), Some(p)) = (tip, ui.ctx().pointer_latest_pos()) {
+                canvas::measure_tip(&painter, p, &t);
+            }
+        }
+
+        // ── Choisir (clic), menu d'apparence (clic droit) ──
+        if response.clicked() {
+            app.selected = response.interact_pointer_pos().and_then(under);
+        }
+        if response.secondary_clicked() {
+            if let Some(id) = response.interact_pointer_pos().and_then(under) {
+                app.selected = Some(id);
+            }
+        }
+        response.context_menu(|ui| context_menu(app, ui));
+
+        // ── Fichier glissé au-dessus : objet visé mis en évidence ──
+        let ctx = ui.ctx().clone();
+        let dropping = canvas::files_hovered(&ctx) || ctx.input(|i| !i.raw.dropped_files.is_empty());
+        if dropping {
+            let p = canvas::file_drag_pointer(&ctx).filter(|p| rect.contains(*p));
+            let target = p.and_then(under);
+            if let Some(r) = target.and_then(|id| painted.blocks.iter().find(|(b, _)| *b == id)).map(|(_, r)| *r) {
+                canvas::drop_target(&painter, r);
+            } else if p.is_some() {
+                canvas::drop_target(&painter, rect.shrink(6.0));
+            }
+            app.drop_hint = DropHint { target, at: p.map(|p| { let v = to_sig(p); Pos::snapped(v.x, v.y, sig.width) }), inside: p.is_some() };
+            ctx.request_repaint();
+        }
+
         app.zoom = app.zoom.from_input(ui, rect, 1.0);
         // Sous la feuille : largeur, taille du HTML, avertissements (lien vers l'Aperçu).
         ui.add_space(tk::SPACE_3);
@@ -272,8 +353,199 @@ fn sheet(app: &mut App, ui: &mut egui::Ui) {
                 }
             }
         });
+        ui.add_space(tk::SPACE_2);
+        ui.horizontal(|ui| {
+            ui.add_space(left);
+            ui.label(Text::Caption.rich(lang.t("editor.sheet_hint")).color(tk::TEXT_MUTED));
+        });
         ui.add_space(tk::SPACE_6);
     });
+}
+
+/// Geste en cours sur la feuille.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Gesture {
+    /// Déplacement : point saisi dans le bloc (px de la signature).
+    Move { id: u64, grab: egui::Vec2 },
+    /// Redimensionnement : déplacement cumulé (px de la signature), taille et position de départ.
+    Resize { id: u64, acc: egui::Vec2, orig: (u16, u16), pos: Option<Pos> },
+}
+
+/// Fichier glissé au-dessus de la feuille : bloc visé et point de la signature.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct DropHint {
+    pub target: Option<u64>,
+    pub at: Option<Pos>,
+    pub inside: bool,
+}
+
+fn block_mut(app: &mut App, id: u64) -> Option<&mut Block> {
+    app.current_mut()?.blocks.iter_mut().find(|b| b.id == id)
+}
+
+fn block_pos(app: &App, id: u64) -> Option<Pos> {
+    app.current()?.blocks.iter().find(|b| b.id == id)?.pos
+}
+
+/// Passe la signature active en disposition libre, à partir du dernier dessin de la feuille.
+pub fn switch_to_free(app: &mut App) {
+    let (painted, content, scale) = app.last_painted.clone();
+    ensure_free(app, &painted, content, scale);
+}
+
+/// Premier geste libre : la signature passe en disposition libre, chaque bloc gardant la
+/// place où il est dessiné.
+fn ensure_free(app: &mut App, painted: &[(u64, egui::Rect)], content: egui::Pos2, scale: f32) {
+    let Some(sig) = app.current_mut() else { return };
+    if sig.layout == Layout::Free {
+        return;
+    }
+    let width = sig.width;
+    for b in &mut sig.blocks {
+        if let Some((_, r)) = painted.iter().find(|(id, _)| *id == b.id) {
+            let v = (r.min - content) / scale;
+            b.pos = Some(Pos::snapped(v.x, v.y, width));
+        }
+    }
+    sig.layout = Layout::Free;
+}
+
+/// Applique un geste de poignée : taille calée sur la grille, position déplacée pour les
+/// coins gauche et haut (disposition libre).
+fn resize(app: &mut App, id: u64, rz: canvas::Resize, scale: f32, painted: &[(u64, egui::Rect)], content: egui::Pos2) {
+    // Début du geste : taille et position de départ ; les coins gauche / haut déplacent
+    // le bloc, donc la signature passe en disposition libre.
+    let start = match app.gesture {
+        Some(Gesture::Resize { id: gid, acc, orig, pos }) if gid == id => (acc, orig, pos),
+        _ => {
+            let (mx, my) = rz.corner.moves_origin();
+            if mx || my {
+                ensure_free(app, painted, content, scale);
+            }
+            let Some(b) = block_mut(app, id) else { return };
+            let Some((w, h, _)) = b.kind.size() else { return };
+            (egui::Vec2::ZERO, (w, h), b.pos)
+        }
+    };
+    let (acc, orig, pos) = (start.0 + rz.delta / scale, start.1, start.2);
+    app.gesture = Some(Gesture::Resize { id, acc, orig, pos });
+    let Some(b) = block_mut(app, id) else { return };
+    let Some((_, _, mode)) = b.kind.size() else { return };
+    let sign = rz.corner.sign();
+    let grid = model::GRID as f32;
+    let snap = |v: f32| (canvas::snap(v, grid)).max(grid);
+    let (mut w, mut h) = (snap(orig.0 as f32 + sign.x * acc.x), snap(orig.1 as f32 + sign.y * acc.y));
+    if mode == model::Resize::Square {
+        // Carré : le plus grand des deux changements.
+        let d = (sign.x * acc.x).max(sign.y * acc.y);
+        w = snap(orig.0 as f32 + d);
+        h = w;
+    }
+    b.kind.set_size(w as u16, h.max(0.0) as u16);
+    // Coins gauche / haut : le bord opposé reste en place.
+    if let (Some(p0), Some((nw, nh, _))) = (pos, b.kind.size()) {
+        let (mx, my) = rz.corner.moves_origin();
+        let dx = if mx { orig.0 as i32 - nw as i32 } else { 0 };
+        let dy = if my && mode != model::Resize::Width { orig.1 as i32 - nh as i32 } else { 0 };
+        b.pos = Some(Pos { x: (p0.x as i32 + dx).max(0) as u16, y: (p0.y as i32 + dy).max(0) as u16 });
+    }
+}
+
+/// Menu du clic droit sur un bloc : apparence (couleur, opacité), dupliquer, supprimer.
+fn context_menu(app: &mut App, ui: &mut egui::Ui) {
+    let lang = app.lang.clone();
+    let Some(i) = selected_index(app) else {
+        ui.close_menu();
+        return;
+    };
+    let kind = app.project.signatures[app.active].blocks[i].kind.kind();
+    ui.label(Text::LabelStrong.rich(lang.t(kind.key())).color(tk::TEXT_PRIMARY));
+    ui.separator();
+    appearance(app, ui, i);
+    ui.separator();
+    if ui.button(lang.t("editor.duplicate")).clicked() {
+        duplicate_selected(app);
+        ui.close_menu();
+    }
+    if ui.button(lang.t("editor.delete")).clicked() {
+        delete_selected(app);
+        ui.close_menu();
+    }
+}
+
+/// Couleur et opacité du bloc `i` (menu du clic droit et panneau des propriétés).
+fn appearance(app: &mut App, ui: &mut egui::Ui, i: usize) {
+    let lang = app.lang.clone();
+    let theme = app.project.theme.clone();
+    let texts = canvas::AppearanceTexts { color: &lang.t("appearance.color"), reset: &lang.t("appearance.reset"), opacity: &lang.t("appearance.opacity") };
+    let b = &mut app.project.signatures[app.active].blocks[i];
+    let default = default_color(&b.kind, &theme);
+    match &mut b.kind {
+        // Une forme a sa propre couleur de remplissage.
+        BlockKind::Shape { fill, .. } => {
+            let mut c = Some([fill.0, fill.1, fill.2]);
+            if canvas::appearance_menu(ui, &mut c, [fill.0, fill.1, fill.2], &mut b.style.opacity, &texts) {
+                let c = c.unwrap_or([fill.0, fill.1, fill.2]);
+                *fill = Rgb(c[0], c[1], c[2]);
+            }
+        }
+        _ => {
+            let mut c = b.style.color.map(|c| [c.0, c.1, c.2]);
+            if canvas::appearance_menu(ui, &mut c, [default.0, default.1, default.2], &mut b.style.opacity, &texts) {
+                b.style.color = c.map(|c| Rgb(c[0], c[1], c[2]));
+            }
+        }
+    }
+}
+
+/// Couleur principale d'un bloc quand aucune n'est choisie (celle du thème).
+fn default_color(kind: &BlockKind, theme: &model::Theme) -> Rgb {
+    match kind {
+        BlockKind::Legal { .. } => theme.muted,
+        BlockKind::Button { .. } => theme.accent,
+        BlockKind::Separator { .. } => crate::html::RULE,
+        BlockKind::Photo { .. } => crate::html::INITIALS_BG,
+        BlockKind::Shape { fill, .. } => *fill,
+        _ => theme.text,
+    }
+}
+
+/// Fichiers déposés sur la fenêtre : sur un objet qui prend une image, elle le remplit ;
+/// sur un autre bloc, un logo est ajouté après lui ; ailleurs sur la feuille (disposition
+/// libre), un logo est posé à cet endroit ; hors de la feuille, image du bloc choisi.
+fn handle_drop(app: &mut App, path: &std::path::Path) {
+    let hint = std::mem::take(&mut app.drop_hint);
+    let takes_image = |app: &mut App, id: u64| block_mut(app, id).is_some_and(|b| b.kind.image().is_some());
+    match hint.target {
+        Some(id) if takes_image(app, id) => {
+            app.selected = Some(id);
+            set_image_from(app, path);
+        }
+        Some(id) => {
+            app.selected = Some(id);
+            insert_image_block(app, path, None);
+        }
+        None if hint.inside => insert_image_block(app, path, hint.at),
+        None => {
+            if selected_index(app).is_some_and(|i| app.project.signatures[app.active].blocks[i].kind.image().is_some()) {
+                set_image_from(app, path);
+            } else {
+                insert_image_block(app, path, None);
+            }
+        }
+    }
+}
+
+/// Nouveau bloc Logo avec l'image du fichier, après le bloc choisi (ou au point `at` en
+/// disposition libre).
+fn insert_image_block(app: &mut App, path: &std::path::Path, at: Option<Pos>) {
+    let mut block = app.project.new_block(Kind::Logo);
+    let free = app.current().is_some_and(|s| s.layout == Layout::Free);
+    if free {
+        block.pos = at.or_else(|| app.current().map(|s| crate::layout::below_all(s, &app.project.theme)));
+    }
+    insert_block(app, block);
+    set_image_from(app, path);
 }
 
 // ── Propriétés ──────────────────────────────────────────────────────────────
@@ -304,11 +576,18 @@ fn signature_properties(app: &mut App, ui: &mut egui::Ui) {
     ui_kit::setting_row(ui, &lang.t("editor.width_label"), None, |ui| {
         ui.add(egui::DragValue::new(&mut sig.width).range(300..=MAX_WIDTH).suffix(" px"));
     });
-    choice(ui, "layout", &lang.t("editor.layout"), &mut sig.layout, &[(Layout::Aside, lang.t("editor.layout_aside")), (Layout::Stacked, lang.t("editor.layout_stacked"))]);
+    let before = sig.layout;
+    choice(ui, "layout", &lang.t("editor.layout"), &mut sig.layout, &[(Layout::Aside, lang.t("editor.layout_aside")), (Layout::Stacked, lang.t("editor.layout_stacked")), (Layout::Free, lang.t("editor.layout_free"))]);
     ui_kit::setting_row(ui, &lang.t("editor.accent_bar"), None, |ui| {
         let t = lang.t(if sig.accent_bar { "settings.on" } else { "settings.off" });
         ui_kit::slider2(ui, &mut sig.accent_bar, &t);
     });
+    // Passage à « Libre » : chaque bloc garde la place où il était dessiné.
+    if sig.layout == Layout::Free && before != Layout::Free {
+        sig.layout = before;
+        switch_to_free(app);
+    }
+    let Some(_) = app.project.signatures.get(app.active) else { return };
     ui.add_space(tk::SPACE_2);
     pe::panel_title(ui, &lang.t("theme.title"));
     let theme = &mut app.project.theme;
@@ -359,6 +638,8 @@ fn block_properties(app: &mut App, ui: &mut egui::Ui, i: usize) {
     let Some(i) = selected_index(app) else { return };
     let mut pick_image = false;
     let mut remove_image = false;
+    let mut refresh_web = false;
+    let web_busy = app.web_busy(app.project.signatures[app.active].blocks[i].id);
     let Some(sig) = app.project.signatures.get_mut(app.active) else { return };
     let t = |k: &str| lang.t(k);
     match &mut sig.blocks[i].kind {
@@ -434,6 +715,70 @@ fn block_properties(app: &mut App, ui: &mut egui::Ui, i: usize) {
             field(ui, &t("fields.link"), link, false);
             ui.label(Text::Caption.rich(t("fields.button_help")).color(tk::TEXT_MUTED));
         }
+        BlockKind::Shape { shape, width, height, fill, image, link } => {
+            choice(ui, "shape_kind", &t("fields.shape"), shape, &[(Shape::Rounded, t("fields.shape_rounded")), (Shape::Square, t("fields.shape_rect")), (Shape::Round, t("fields.shape_round"))]);
+            ui_kit::setting_row(ui, &t("fields.display_width"), None, |ui| {
+                ui.add(egui::DragValue::new(width).range(4..=MAX_WIDTH).suffix(" px"));
+            });
+            ui_kit::setting_row(ui, &t("fields.height"), None, |ui| {
+                ui.add(egui::DragValue::new(height).range(4..=crate::html::MAX_SHAPE_HEIGHT as u16).suffix(" px"));
+            });
+            color_row(ui, &t("fields.fill"), fill);
+            image_fields(ui, &lang, image, &mut pick_image, &mut remove_image);
+            ui.label(Text::Caption.rich(t("fields.shape_image_help")).color(tk::TEXT_MUTED));
+            field(ui, &t("fields.link"), link, false);
+        }
+        BlockKind::Text { text, size, bold, align, link } => {
+            super::area(ui, &t("fields.text"), text);
+            ui_kit::setting_row(ui, &t("fields.size"), None, |ui| {
+                ui.add(egui::DragValue::new(size).range(8..=32).suffix(" px"));
+            });
+            ui_kit::setting_row(ui, &t("fields.bold"), None, |ui| {
+                let label = t(if *bold { "settings.on" } else { "settings.off" });
+                ui_kit::slider2(ui, bold, &label);
+            });
+            choice(ui, "align", &t("fields.align"), align, &[(Align::Left, t("fields.align_left")), (Align::Center, t("fields.align_center")), (Align::Right, t("fields.align_right"))]);
+            field(ui, &t("fields.link"), link, false);
+        }
+        BlockKind::Qr { content, size, url } => {
+            field(ui, &t("fields.qr_content"), content, true);
+            ui.label(Text::Caption.rich(t("fields.qr_help")).color(tk::TEXT_MUTED));
+            ui_kit::setting_row(ui, &t("fields.size"), None, |ui| {
+                ui.add(egui::DragValue::new(size).range(48..=240).suffix(" px"));
+            });
+            field(ui, &t("fields.image_url"), url, true);
+            ui.label(Text::Caption.rich(t("fields.image_url_help")).color(tk::TEXT_MUTED));
+        }
+        BlockKind::Web { url, mode, width, height, live, image, title, description } => {
+            field(ui, &t("fields.web_url"), url, true);
+            choice(ui, "web_mode", &t("fields.web_mode"), mode, &[(model::WebMode::Card, t("fields.web_card")), (model::WebMode::Image, t("fields.web_image"))]);
+            ui_kit::setting_row(ui, &t("fields.display_width"), None, |ui| {
+                ui.add(egui::DragValue::new(width).range(120..=MAX_WIDTH).suffix(" px"));
+            });
+            ui_kit::setting_row(ui, &t("fields.height"), None, |ui| {
+                ui.add(egui::DragValue::new(height).range(48..=400).suffix(" px"));
+            });
+            ui.add_enabled_ui(!web_busy, |ui| {
+                let label = t(if web_busy { "fields.web_loading" } else { "fields.web_refresh" });
+                if ui_kit::button_icon(ui, ph::ARROWS_CLOCKWISE, &label, ButtonKind::Secondary).clicked() {
+                    refresh_web = true;
+                }
+            });
+            ui.label(Text::Caption.rich(t(if *mode == model::WebMode::Image { "fields.web_image_help" } else { "fields.web_card_help" })).color(tk::TEXT_MUTED));
+            ui_kit::setting_row(ui, &t("fields.web_live"), None, |ui| {
+                let label = t(if *live { "settings.on" } else { "settings.off" });
+                ui_kit::slider2(ui, live, &label);
+            });
+            ui.add(egui::Label::new(Text::Caption.rich(t("fields.web_live_help")).color(tk::TEXT_MUTED)).wrap());
+            if *live {
+                field(ui, &t("fields.web_live_image"), &mut image.url, true);
+                ui.label(Text::Caption.rich(t("fields.web_live_image_help")).color(tk::TEXT_MUTED));
+            }
+            if *mode == model::WebMode::Card {
+                field(ui, &t("fields.web_title"), title, false);
+                super::area(ui, &t("fields.web_description"), description);
+            }
+        }
         BlockKind::Legal { text, size } => {
             super::area(ui, &t("fields.legal_text"), text);
             ui_kit::setting_row(ui, &t("fields.size"), None, |ui| {
@@ -445,6 +790,13 @@ fn block_properties(app: &mut App, ui: &mut egui::Ui, i: usize) {
         if let Some(img) = app.project.signatures[app.active].blocks[i].kind.image_mut() {
             img.asset = None;
         }
+    }
+    ui.add_space(tk::SPACE_2);
+    pe::panel_title(ui, &lang.t("appearance.title"));
+    appearance(app, ui, i);
+    if refresh_web {
+        let id = app.project.signatures[app.active].blocks[i].id;
+        app.start_web_fetch(id);
     }
     if pick_image {
         if let Some(path) = rfd::FileDialog::new().add_filter(lang.t("fields.images"), &["png", "jpg", "jpeg"]).pick_file() {

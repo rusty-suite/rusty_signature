@@ -1,0 +1,272 @@
+//! Bloc « Page web » : une page d'un site montrée dans la signature.
+//!
+//! Les clients e-mail bloquent `iframe` et scripts : une page vivante ne peut pas être
+//! intégrée. Deux rendus sûrs sont proposés :
+//! - **image** : capture de la page faite sur ce poste par un navigateur sans fenêtre
+//!   (Edge, Chrome ou Chromium), au format du cadre, en 2× ;
+//! - **carte** : titre, description et image d'aperçu de la page (balises `og:`), mis en
+//!   page dans le cadre.
+//!
+//! **Mise à jour automatique** : un message envoyé ne change plus, sauf ses images liées,
+//! relues à chaque ouverture. Avec l'option « auto », la signature pointe vers l'image
+//! publiée par le site (`og:image`, ou une adresse donnée) : quand le site la change, les
+//! messages affichent la nouvelle. Le programme relit la page à l'ouverture du projet et
+//! avec « Actualiser ».
+//!
+//! Réseau : seulement l'adresse saisie par l'utilisateur (http/https), taille limitée,
+//! agent HTTP générique, rien d'autre n'est envoyé.
+
+use std::io::Read;
+use std::path::PathBuf;
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+/// Taille maximale lue : page HTML, puis image d'aperçu.
+const MAX_HTML: u64 = 2 * 1024 * 1024;
+const MAX_IMAGE: u64 = 5 * 1024 * 1024;
+/// Délai maximal d'une capture.
+const CAPTURE_TIMEOUT: Duration = Duration::from_secs(40);
+
+/// Ce que la lecture d'une page rapporte.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Fetched {
+    pub title: String,
+    pub description: String,
+    /// Adresse de l'image d'aperçu publiée par le site (`og:image`), absolue.
+    pub image_url: String,
+    /// Image à garder dans le projet : capture, ou copie de l'image d'aperçu.
+    pub image: Option<Vec<u8>>,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Error {
+    /// Adresse refusée (autre que http/https).
+    BadUrl,
+    Network(String),
+    /// Aucun navigateur trouvé pour la capture.
+    NoBrowser,
+    Capture(String),
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::BadUrl => write!(f, "url"),
+            Error::Network(e) | Error::Capture(e) => write!(f, "{e}"),
+            Error::NoBrowser => write!(f, "browser"),
+        }
+    }
+}
+
+/// Adresse http(s) acceptée, sinon `None` (domaine nu complété en https).
+pub fn page_url(raw: &str) -> Option<String> {
+    crate::html::safe_url(raw).filter(|u| u.starts_with("https://") || u.starts_with("http://"))
+}
+
+fn agent() -> ureq::Agent {
+    ureq::AgentBuilder::new().timeout(Duration::from_secs(20)).user_agent(&crate::app::user_agent()).build()
+}
+
+fn get(url: &str, max: u64) -> Result<Vec<u8>, Error> {
+    let resp = agent().get(url).call().map_err(|e| Error::Network(e.to_string()))?;
+    let mut buf = Vec::new();
+    resp.into_reader().take(max + 1).read_to_end(&mut buf).map_err(|e| Error::Network(e.to_string()))?;
+    if buf.len() as u64 > max {
+        return Err(Error::Network("trop volumineux".into()));
+    }
+    Ok(buf)
+}
+
+/// Carte : titre, description et image d'aperçu de la page.
+pub fn fetch_card(raw: &str) -> Result<Fetched, Error> {
+    let url = page_url(raw).ok_or(Error::BadUrl)?;
+    let html = String::from_utf8_lossy(&get(&url, MAX_HTML)?).to_string();
+    let mut f = parse_meta(&html, &url);
+    if !f.image_url.is_empty() {
+        // Copie locale de l'aperçu (éditeur, aperçu, mode intégré) ; une image illisible est ignorée.
+        f.image = get(&f.image_url, MAX_IMAGE).ok().filter(|b| crate::images::decode(b).is_some());
+    }
+    Ok(f)
+}
+
+/// Titre, description et image d'aperçu lus dans le HTML d'une page (`og:` d'abord).
+pub fn parse_meta(html: &str, base: &str) -> Fetched {
+    let head = &html[..html.len().min(300_000)];
+    let meta = |names: &[&str]| -> String {
+        for tag in head.split('<').filter(|t| t.len() > 5 && t[..5].eq_ignore_ascii_case("meta ")) {
+            let key = attr(tag, "property").or_else(|| attr(tag, "name")).unwrap_or_default().to_ascii_lowercase();
+            if names.contains(&key.as_str()) {
+                if let Some(v) = attr(tag, "content") {
+                    return decode_entities(v.trim());
+                }
+            }
+        }
+        String::new()
+    };
+    let mut title = meta(&["og:title", "twitter:title"]);
+    if title.is_empty() {
+        let lower = head.to_ascii_lowercase();
+        if let (Some(a), Some(b)) = (lower.find("<title"), lower.find("</title>")) {
+            if let Some(gt) = head[a..b].find('>') {
+                title = decode_entities(head[a + gt + 1..b].trim());
+            }
+        }
+    }
+    let description = meta(&["og:description", "twitter:description", "description"]);
+    let image = meta(&["og:image", "og:image:url", "twitter:image"]);
+    Fetched { title: clip(&title, 120), description: clip(&description, 240), image_url: absolute(&image, base), image: None }
+}
+
+/// Valeur d'un attribut dans une balise (guillemets doubles ou simples).
+fn attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+    let lower = tag.to_ascii_lowercase();
+    let mut from = 0;
+    while let Some(i) = lower[from..].find(name) {
+        let at = from + i;
+        let rest = tag[at + name.len()..].trim_start();
+        let before_ok = at == 0 || !lower.as_bytes()[at - 1].is_ascii_alphanumeric() && lower.as_bytes()[at - 1] != b'-';
+        if before_ok && rest.starts_with('=') {
+            let v = rest[1..].trim_start();
+            let q = v.chars().next()?;
+            if q == '"' || q == '\'' {
+                return v[1..].find(q).map(|end| &v[1..1 + end]);
+            }
+            return v.split(|c: char| c.is_whitespace() || c == '>').next();
+        }
+        from = at + name.len();
+    }
+    None
+}
+
+fn decode_entities(s: &str) -> String {
+    s.replace("&amp;", "&").replace("&quot;", "\"").replace("&#39;", "'").replace("&apos;", "'").replace("&lt;", "<").replace("&gt;", ">").replace("&nbsp;", " ")
+}
+
+fn clip(s: &str, max: usize) -> String {
+    let s: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    if s.chars().count() <= max {
+        return s;
+    }
+    let mut out: String = s.chars().take(max - 1).collect();
+    out.push('…');
+    out
+}
+
+/// Adresse absolue d'une image citée par la page (seulement http/https).
+fn absolute(src: &str, base: &str) -> String {
+    let src = src.trim();
+    if src.starts_with("https://") || src.starts_with("http://") {
+        return src.to_string();
+    }
+    let Some(scheme_end) = base.find("://") else { return String::new() };
+    let host_end = base[scheme_end + 3..].find('/').map(|i| scheme_end + 3 + i).unwrap_or(base.len());
+    if let Some(rest) = src.strip_prefix("//") {
+        return format!("{}//{rest}", &base[..scheme_end + 1]);
+    }
+    if src.starts_with('/') {
+        return format!("{}{src}", &base[..host_end]);
+    }
+    if src.is_empty() || src.contains(':') {
+        return String::new();
+    }
+    let dir = base[..base.rfind('/').filter(|i| *i >= host_end).unwrap_or(host_end)].to_string();
+    format!("{dir}/{src}")
+}
+
+/// Navigateurs connus pour la capture, dans l'ordre d'essai.
+fn browsers() -> Vec<PathBuf> {
+    let mut v = Vec::new();
+    #[cfg(windows)]
+    for base in [std::env::var("ProgramFiles(x86)").ok(), std::env::var("ProgramFiles").ok(), std::env::var("LOCALAPPDATA").ok()].into_iter().flatten() {
+        v.push(PathBuf::from(&base).join("Microsoft/Edge/Application/msedge.exe"));
+        v.push(PathBuf::from(&base).join("Google/Chrome/Application/chrome.exe"));
+    }
+    #[cfg(not(windows))]
+    for dir in std::env::var("PATH").unwrap_or_default().split(':') {
+        for name in ["chromium", "chromium-browser", "google-chrome", "microsoft-edge"] {
+            v.push(PathBuf::from(dir).join(name));
+        }
+    }
+    v.into_iter().filter(|p| p.is_file()).collect()
+}
+
+/// Capture de la page à `w` × `h` px (CSS), en 2×. Dossier de profil temporaire : aucun
+/// cookie ni historique du navigateur de l'utilisateur n'est utilisé.
+pub fn capture(raw: &str, w: u32, h: u32) -> Result<Fetched, Error> {
+    let url = page_url(raw).ok_or(Error::BadUrl)?;
+    let browser = browsers().into_iter().next().ok_or(Error::NoBrowser)?;
+    let dir = std::env::temp_dir().join(format!("rusty_signature_capture_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).map_err(|e| Error::Capture(e.to_string()))?;
+    let shot = dir.join("page.png");
+    let mut child = Command::new(&browser)
+        .arg("--headless=new")
+        .arg("--disable-gpu")
+        .arg("--hide-scrollbars")
+        .arg("--no-first-run")
+        .arg("--force-device-scale-factor=2")
+        .arg(format!("--window-size={},{}", w.clamp(100, 1600), h.clamp(60, 1600)))
+        .arg(format!("--user-data-dir={}", dir.join("profil").display()))
+        .arg(format!("--screenshot={}", shot.display()))
+        .arg(&url)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| Error::Capture(e.to_string()))?;
+    let start = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if start.elapsed() > CAPTURE_TIMEOUT => {
+                let _ = child.kill();
+                let _ = std::fs::remove_dir_all(&dir);
+                return Err(Error::Capture("délai dépassé".into()));
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(200)),
+            Err(e) => return Err(Error::Capture(e.to_string())),
+        }
+    }
+    let bytes = std::fs::read(&shot).map_err(|e| Error::Capture(e.to_string()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let bytes = bytes?;
+    crate::images::decode(&bytes).ok_or_else(|| Error::Capture("image".into()))?;
+    // Titre et description en plus, si la page répond (sinon la capture suffit).
+    let meta = fetch_card(&url).unwrap_or_default();
+    Ok(Fetched { image: Some(bytes), ..meta })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn meta_tags_are_read_and_urls_made_absolute() {
+        let html = r#"<html><head><title>Accueil &amp; services</title>
+            <meta property="og:description" content="Outils   portables">
+            <meta content='/img/apercu.png' property='og:image'></head></html>"#;
+        let f = parse_meta(html, "https://example.com/fr/page");
+        assert_eq!(f.title, "Accueil & services");
+        assert_eq!(f.description, "Outils portables");
+        assert_eq!(f.image_url, "https://example.com/img/apercu.png");
+        assert_eq!(absolute("a.png", "https://example.com/fr/page"), "https://example.com/fr/a.png");
+        assert_eq!(absolute("//cdn.example.com/x.png", "https://example.com/"), "https://cdn.example.com/x.png");
+        assert_eq!(absolute("javascript:alert(1)", "https://example.com/"), "");
+    }
+
+    #[test]
+    fn only_web_addresses_are_fetched() {
+        assert_eq!(page_url("example.com").as_deref(), Some("https://example.com"));
+        assert!(page_url("file:///c:/x").is_none());
+        assert!(page_url("mailto:a@b.ch").is_none());
+        assert_eq!(fetch_card("javascript:alert(1)"), Err(Error::BadUrl));
+        assert!(clip(&"a".repeat(300), 10).chars().count() == 10);
+    }
+
+    /// Réseau réel : lecture de la carte d'une page publique.
+    #[test]
+    #[ignore]
+    fn reads_a_real_page() {
+        let f = fetch_card("https://www.rust-lang.org").unwrap();
+        assert!(!f.title.is_empty());
+    }
+}
