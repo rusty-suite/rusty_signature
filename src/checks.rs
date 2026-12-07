@@ -68,6 +68,13 @@ pub fn run(project: &Project, sig: &Signature, client: Option<Client>, cache: &m
     v.extend(image_checks(project, sig, &out, &embedded, client, cache));
     v.extend(link_checks(sig));
     v.extend(text_checks(project, sig));
+    // Disposition libre : blocs posés l'un sur l'autre (impossible dans un tableau : décalés).
+    if sig.layout == crate::model::Layout::Free {
+        let f = crate::layout::free(sig, &project.theme, |b, w| html::image_height(project, cache, b, w));
+        for id in f.overlaps {
+            v.push(Check::new(Level::Warning, "checks.overlap", "checks.overlap_detail", Some(id)));
+        }
+    }
     // Les problèmes d'abord, les plus graves en tête ; ordre stable sinon.
     v.sort_by(|a, b| b.level.cmp(&a.level));
     v
@@ -123,7 +130,7 @@ fn image_checks(project: &Project, sig: &Signature, linked: &Output, embedded: &
         }
         // Logo transparent trop sombre pour le mode sombre des clients.
         if let (BlockKind::Logo { .. }, Some(asset), Some((w, crop))) = (&b.kind, image.asset.as_deref(), html::image_geometry(&b.kind, width)) {
-            if let Some(r) = cache.get(project, asset, w, crop) {
+            if let Some(r) = cache.get(project, asset, w, crop, 100) {
                 if r.png && dark_contrast(&r.pixels) < MIN_CONTRAST {
                     v.push(Check::new(Level::Warning, "checks.logo_dark", "checks.logo_dark_detail", Some(b.id)));
                 }
@@ -175,7 +182,7 @@ fn link_checks(sig: &Signature) -> Vec<Check> {
                     }
                 }
             }
-            BlockKind::Logo { link, .. } | BlockKind::Banner { link, .. } => bad(&mut v, b.id, link),
+            BlockKind::Logo { link, .. } | BlockKind::Banner { link, .. } | BlockKind::Shape { link, .. } => bad(&mut v, b.id, link),
             BlockKind::Button { link, .. } => {
                 if link.trim().is_empty() {
                     v.push(Check::new(Level::Warning, "checks.button_no_link", "checks.button_no_link_detail", Some(b.id)));

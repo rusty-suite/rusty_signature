@@ -21,6 +21,9 @@ pub enum Crop {
     Fit,
     /// Carré centré, puis masque de la forme.
     Square(Shape),
+    /// Rectangle de la hauteur donnée : l'image le **remplit** (agrandie ou réduite, centrée,
+    /// le surplus coupé), puis masque de la forme (rond = ellipse si le cadre n'est pas carré).
+    Cover(u32, Shape),
 }
 
 /// Image prête pour la signature.
@@ -60,33 +63,52 @@ pub fn fit_size(orig: (u32, u32), width: u32) -> (u32, u32) {
     (width, ((h as u64 * width as u64) / w as u64).max(1) as u32)
 }
 
-/// Rendu de l'image `bytes` à la largeur affichée `width`.
-pub fn render(bytes: &[u8], width: u32, crop: Crop) -> Option<Rendered> {
+/// Rendu de l'image `bytes` à la largeur affichée `width`, à l'opacité `opacity` (%).
+pub fn render(bytes: &[u8], width: u32, crop: Crop, opacity: u8) -> Option<Rendered> {
     let img = decode(bytes)?;
     let (dw, dh) = match crop {
         Crop::Fit => fit_size(img.dimensions(), width),
         Crop::Square(_) => (width.max(1), width.max(1)),
+        Crop::Cover(h, _) => (width.max(1), h.max(1)),
     };
     let (pw, ph) = (dw * DENSITY, dh * DENSITY);
     let mut pixels = match crop {
         Crop::Fit => img.resize_exact(pw, ph, FilterType::Lanczos3).to_rgba8(),
-        Crop::Square(_) => {
-            let (w, h) = img.dimensions();
-            let side = w.min(h);
-            img.crop_imm((w - side) / 2, (h - side) / 2, side, side).resize_exact(pw, ph, FilterType::Lanczos3).to_rgba8()
-        }
+        Crop::Square(_) | Crop::Cover(..) => cover(&img, pw, ph),
     };
-    if let Crop::Square(shape) = crop {
+    if let Crop::Square(shape) | Crop::Cover(_, shape) = crop {
         apply_mask(&mut pixels, shape);
+    }
+    // Opacité : transparence réelle du PNG (les clients e-mail ignorent `opacity`).
+    if opacity < 100 {
+        let a = opacity.max(crate::model::BlockStyle::MIN_OPACITY) as u32;
+        for p in pixels.pixels_mut() {
+            p.0[3] = (p.0[3] as u32 * a / 100) as u8;
+        }
     }
     let png = pixels.pixels().any(|p| p.0[3] < 255);
     let bytes = encode(&pixels, png)?;
     Some(Rendered { width: dw, height: dh, pixels, png, bytes })
 }
 
-/// Masque antialiasé : rond, ou carré à coins arrondis (rayon 20 %).
+/// L'image remplit exactement `w` × `h` : mise à l'échelle sur le plus grand rapport, puis
+/// coupe centrée de ce qui dépasse (comme `object-fit: cover`).
+fn cover(img: &DynamicImage, w: u32, h: u32) -> RgbaImage {
+    let (iw, ih) = img.dimensions();
+    let scale = (w as f32 / iw.max(1) as f32).max(h as f32 / ih.max(1) as f32);
+    let (sw, sh) = (((iw as f32 * scale).ceil() as u32).max(w), ((ih as f32 * scale).ceil() as u32).max(h));
+    let scaled = img.resize_exact(sw, sh, FilterType::Lanczos3);
+    scaled.crop_imm((sw - w) / 2, (sh - h) / 2, w, h).to_rgba8()
+}
+
+/// Masque antialiasé : rond (ellipse si le cadre n'est pas carré), ou coins arrondis
+/// (rayon 20 % du petit côté).
 fn apply_mask(img: &mut RgbaImage, shape: Shape) {
     let (w, h) = img.dimensions();
+    if shape == Shape::Round && w != h {
+        apply_ellipse(img);
+        return;
+    }
     let radius = match shape {
         Shape::Square => return,
         Shape::Round => w.min(h) as f32 / 2.0,
@@ -102,6 +124,44 @@ fn apply_mask(img: &mut RgbaImage, shape: Shape) {
         let coverage = (0.5 - d).clamp(0.0, 1.0);
         p.0[3] = (p.0[3] as f32 * coverage).round() as u8;
     }
+}
+
+/// Ellipse inscrite dans l'image, bord adouci sur environ un pixel.
+fn apply_ellipse(img: &mut RgbaImage) {
+    let (w, h) = img.dimensions();
+    let (rx, ry) = (w as f32 / 2.0, h as f32 / 2.0);
+    for (x, y, p) in img.enumerate_pixels_mut() {
+        let (nx, ny) = ((x as f32 + 0.5 - rx) / rx, (y as f32 + 0.5 - ry) / ry);
+        // Distance approchée au bord, en pixels (rayon local).
+        let r = (nx * nx + ny * ny).sqrt();
+        let local = if r > 0.0 { ((nx * rx).powi(2) + (ny * ry).powi(2)).sqrt() / r } else { rx.min(ry) };
+        let d = (r - 1.0) * local;
+        p.0[3] = (p.0[3] as f32 * (0.5 - d).clamp(0.0, 1.0)).round() as u8;
+    }
+}
+
+/// Code QR de `content`, d'environ `size` px affichés (2× en pixels), modules de la
+/// couleur `dark` sur fond blanc, marge de deux modules. `None` si le contenu est trop long.
+pub fn qr(content: &str, size: u32, dark: crate::model::Rgb) -> Option<Rendered> {
+    let code = qrcode::QrCode::new(content.as_bytes()).ok()?;
+    let n = code.width() as u32;
+    let total = n + 4;
+    // Modules nets : un nombre entier de pixels par module.
+    let px = ((size.max(16) * DENSITY) / total).max(1);
+    let side = px * total;
+    let mut img = RgbaImage::from_pixel(side, side, image::Rgba([255, 255, 255, 255]));
+    for (i, c) in code.to_colors().iter().enumerate() {
+        if *c == qrcode::Color::Dark {
+            let (mx, my) = ((i as u32 % n + 2) * px, (i as u32 / n + 2) * px);
+            for y in my..my + px {
+                for x in mx..mx + px {
+                    img.put_pixel(x, y, image::Rgba([dark.0, dark.1, dark.2, 255]));
+                }
+            }
+        }
+    }
+    let bytes = encode(&img, true)?;
+    Some(Rendered { width: side / DENSITY, height: side / DENSITY, pixels: img, png: true, bytes })
 }
 
 fn encode(img: &RgbaImage, png: bool) -> Option<Vec<u8>> {
@@ -126,7 +186,7 @@ mod tests {
 
     #[test]
     fn renders_at_double_density_keeping_ratio() {
-        let r = render(&png_bytes(400, 100, 255), 200, Crop::Fit).unwrap();
+        let r = render(&png_bytes(400, 100, 255), 200, Crop::Fit, 100).unwrap();
         assert_eq!((r.width, r.height), (200, 50));
         assert_eq!(r.pixels.dimensions(), (400, 100));
         // Opaque : JPEG, plus léger.
@@ -135,7 +195,7 @@ mod tests {
 
     #[test]
     fn round_photo_is_precut_with_transparent_corners() {
-        let r = render(&png_bytes(300, 200, 255), 40, Crop::Square(Shape::Round)).unwrap();
+        let r = render(&png_bytes(300, 200, 255), 40, Crop::Square(Shape::Round), 100).unwrap();
         assert_eq!((r.width, r.height), (40, 40));
         assert!(r.png, "la découpe ronde demande la transparence");
         assert_eq!(r.pixels.get_pixel(0, 0).0[3], 0);
@@ -144,9 +204,34 @@ mod tests {
     }
 
     #[test]
+    fn cover_fills_the_frame_and_cuts_to_the_shape() {
+        // Image large dans un cadre haut : elle remplit le cadre, coins ronds transparents.
+        let r = render(&png_bytes(400, 100, 255), 60, Crop::Cover(90, Shape::Round), 100).unwrap();
+        assert_eq!((r.width, r.height), (60, 90));
+        assert_eq!(r.pixels.dimensions(), (120, 180));
+        assert_eq!(r.pixels.get_pixel(0, 0).0[3], 0, "hors de l'ellipse");
+        assert_eq!(r.pixels.get_pixel(60, 90).0[3], 255, "centre plein");
+        assert_eq!(r.pixels.get_pixel(60, 2).0[3], 255, "haut de l'ellipse, dans le cadre");
+        let sq = render(&png_bytes(30, 300, 255), 50, Crop::Cover(20, Shape::Square), 100).unwrap();
+        assert_eq!((sq.pixels.dimensions(), sq.png), ((100, 40), false));
+    }
+
+    #[test]
+    fn opacity_makes_a_semi_transparent_png_and_qr_codes_are_crisp() {
+        let r = render(&png_bytes(10, 10, 255), 10, Crop::Fit, 50).unwrap();
+        assert!(r.png);
+        assert_eq!(r.pixels.get_pixel(5, 5).0[3], 127);
+        let q = qr("https://www.example.com", 80, crate::model::Rgb(0, 0, 0)).unwrap();
+        assert!(q.png && q.width <= 80 && q.width >= 60, "{}", q.width);
+        // Coin haut gauche : marge blanche, puis repère sombre.
+        assert_eq!(q.pixels.get_pixel(0, 0).0, [255, 255, 255, 255]);
+        assert!(qr(&"x".repeat(5000), 80, crate::model::Rgb(0, 0, 0)).is_none());
+    }
+
+    #[test]
     fn transparency_keeps_png_and_garbage_is_refused() {
-        assert!(render(&png_bytes(10, 10, 128), 10, Crop::Fit).unwrap().png);
-        assert!(render(b"pas une image", 10, Crop::Fit).is_none());
+        assert!(render(&png_bytes(10, 10, 128), 10, Crop::Fit, 100).unwrap().png);
+        assert!(render(b"pas une image", 10, Crop::Fit, 100).is_none());
         assert_eq!(fit_size((0, 0), 0), (1, 1));
     }
 }

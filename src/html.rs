@@ -21,8 +21,11 @@ pub const BLOCK_GAP: u32 = 10;
 pub const ASIDE_GAP: u32 = 16;
 /// Couleur des filets de séparation et du fond des initiales (neutres, lisibles en clair
 /// comme en sombre).
-pub const RULE: &str = "#D9DDE3";
-pub const INITIALS_BG: &str = "#E5E9F0";
+pub const RULE: crate::model::Rgb = crate::model::Rgb(0xD9, 0xDD, 0xE3);
+pub const INITIALS_BG: crate::model::Rgb = crate::model::Rgb(0xE5, 0xE9, 0xF0);
+
+/// Hauteur maximale d'une forme (px).
+pub const MAX_SHAPE_HEIGHT: u32 = 400;
 
 /// Comment les images sont référencées dans le HTML.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -37,25 +40,35 @@ pub enum ImageMode {
 }
 
 /// Rendus d'images déjà calculés (le redimensionnement est coûteux : l'éditeur reconstruit
-/// le HTML à chaque modification pour le vérificateur).
+/// le HTML à chaque modification pour le vérificateur). Clé : image, largeur, recadrage,
+/// opacité ; les codes QR ont pour clé leur contenu et leur couleur.
 #[derive(Default)]
 pub struct ImageCache {
-    map: HashMap<(String, u32, Crop), Option<Rendered>>,
+    map: HashMap<(String, u32, Crop, u8), Option<Rendered>>,
 }
 
 impl ImageCache {
-    pub fn get(&mut self, project: &Project, asset: &str, width: u32, crop: Crop) -> Option<&Rendered> {
-        let key = (asset.to_string(), width, crop);
+    pub fn get(&mut self, project: &Project, asset: &str, width: u32, crop: Crop, opacity: u8) -> Option<&Rendered> {
+        let key = (asset.to_string(), width, crop, opacity);
         if !self.map.contains_key(&key) {
-            let r = project.images.get(asset).and_then(|b| images::render(b, width, crop));
+            let r = project.images.get(asset).and_then(|b| images::render(b, width, crop, opacity));
             self.map.insert(key.clone(), r);
+        }
+        self.map.get(&key).and_then(|r| r.as_ref())
+    }
+
+    /// Code QR (produit à la demande, gardé tant que contenu et couleur ne changent pas).
+    pub fn qr(&mut self, content: &str, size: u32, dark: crate::model::Rgb) -> Option<&Rendered> {
+        let key = (format!("qr:{}:{content}", dark.hex()), size, Crop::Fit, 100);
+        if !self.map.contains_key(&key) {
+            self.map.insert(key.clone(), images::qr(content, size, dark));
         }
         self.map.get(&key).and_then(|r| r.as_ref())
     }
 
     /// Images retirées du projet : leurs rendus ne servent plus.
     pub fn forget(&mut self, asset: &str) {
-        self.map.retain(|(a, _, _), _| a != asset);
+        self.map.retain(|(a, _, _, _), _| a != asset);
     }
 }
 
@@ -173,6 +186,10 @@ pub fn image_geometry(kind: &BlockKind, column: u32) -> Option<(u32, Crop)> {
         BlockKind::Logo { width, .. } => Some(((*width as u32).clamp(16, column), Crop::Fit)),
         BlockKind::Banner { width, .. } => Some(((*width as u32).clamp(16, column), Crop::Fit)),
         BlockKind::Photo { size, shape, .. } => Some(((*size as u32).clamp(16, column), Crop::Square(*shape))),
+        BlockKind::Shape { width, height, shape, .. } => Some(((*width as u32).clamp(4, column.max(4)), Crop::Cover((*height as u32).clamp(4, MAX_SHAPE_HEIGHT), *shape))),
+        // Page web : capture au format du cadre ; carte : vignette carrée de la hauteur du cadre.
+        BlockKind::Web { mode: crate::model::WebMode::Image, width, height, .. } => Some(((*width as u32).clamp(120, column.max(120)), Crop::Cover((*height as u32).clamp(48, MAX_SHAPE_HEIGHT), Shape::Rounded))),
+        BlockKind::Web { height, .. } => Some(((*height as u32).clamp(48, MAX_SHAPE_HEIGHT), Crop::Cover((*height as u32).clamp(48, MAX_SHAPE_HEIGHT), Shape::Square))),
         _ => None,
     }
 }
@@ -199,7 +216,10 @@ pub fn build(project: &Project, sig: &Signature, mode: ImageMode, cache: &mut Im
         theme.text.hex()
     );
     let (aside, right, bottom) = split(sig);
-    if let Some(a) = aside {
+    if sig.layout == Layout::Free {
+        let f = crate::layout::free(sig, theme, |b, w| image_height(project, c.cache, b, w));
+        free_rows(&mut c, &mut h, &f);
+    } else if let Some(a) = aside {
         let aw = image_geometry(&a.kind, width).map(|(w, _)| w).unwrap_or(0);
         let left = block(&mut c, a, aw);
         let rw = width.saturating_sub(aw + ASIDE_GAP * 2 + 2);
@@ -229,6 +249,57 @@ pub fn build(project: &Project, sig: &Signature, mode: ImageMode, cache: &mut Im
     c.out
 }
 
+/// Hauteur réelle d'un bloc d'image à la largeur `w` (rendu en cache), sinon `None`.
+pub fn image_height(project: &Project, cache: &mut ImageCache, b: &Block, w: u32) -> Option<u32> {
+    let (iw, crop) = image_geometry(&b.kind, w.max(1))?;
+    match crop {
+        Crop::Square(_) => Some(iw),
+        Crop::Cover(h, _) if !matches!(b.kind, BlockKind::Web { .. }) => Some(h),
+        Crop::Cover(..) => match &b.kind {
+            BlockKind::Web { height, .. } => Some((*height as u32).clamp(48, MAX_SHAPE_HEIGHT)),
+            _ => None,
+        },
+        Crop::Fit => {
+            let asset = b.kind.image()?.asset.as_deref()?;
+            cache.get(project, asset, iw, crop, 100).map(|r| r.height)
+        }
+    }
+}
+
+/// Disposition libre : une ligne de tableau par groupe de blocs, une cellule par colonne
+/// (précédée d'une cellule d'espacement), les blocs d'une colonne empilés avec leur écart.
+fn free_rows(c: &mut Ctx, h: &mut String, f: &crate::layout::Free) {
+    let mut prev_bottom = 0u32;
+    for row in &f.rows {
+        let mut cells = String::new();
+        let mut cursor = 0u32;
+        for col in &row.columns {
+            if col.x > cursor {
+                let sx = col.x - cursor;
+                let _ = write!(cells, "<td width=\"{sx}\" style=\"width:{sx}px;font-size:0;line-height:0\">&nbsp;</td>");
+            }
+            let mut inner = String::new();
+            let mut col_bottom = row.top;
+            for item in &col.items {
+                let Some(b) = c.sig.blocks.iter().find(|b| b.id == item.id) else { continue };
+                let frag = block(c, b, item.w);
+                if frag.is_empty() {
+                    continue;
+                }
+                let pad = item.y.saturating_sub(col_bottom);
+                let _ = write!(inner, "<tr><td style=\"padding-top:{pad}px\">{frag}</td></tr>");
+                col_bottom = col_bottom.max(item.y + item.h);
+            }
+            let w = col.w;
+            let _ = write!(cells, "<td valign=\"top\" width=\"{w}\" style=\"width:{w}px;vertical-align:top\"><table role=\"presentation\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" width=\"100%\" style=\"border-collapse:collapse\">{inner}</table></td>");
+            cursor = col.x + col.w;
+        }
+        let gap = row.top.saturating_sub(prev_bottom);
+        let _ = write!(h, "<tr><td style=\"padding-top:{gap}px\"><table role=\"presentation\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" style=\"border-collapse:collapse\"><tr>{cells}</tr></table></td></tr>");
+        prev_bottom = row.bottom;
+    }
+}
+
 /// Ligne de tableau d'un bloc (rien pour un bloc vide).
 fn push_row(h: &mut String, frag: &str, colspan: u32) {
     if frag.is_empty() {
@@ -248,7 +319,9 @@ fn link(href: &str, style: &str, inner: &str) -> String {
 
 fn block(c: &mut Ctx, b: &Block, column: u32) -> String {
     let theme = &c.project.theme;
-    let (text, muted, accent) = (theme.text.hex(), theme.muted.hex(), theme.accent.hex());
+    // Couleur principale du bloc (choisie au clic droit) et opacité, calculées d'avance.
+    let st = b.style;
+    let (text, muted, accent) = (st.primary(theme.text).hex(), st.fade(theme.muted).hex(), st.fade(theme.accent).hex());
     match &b.kind {
         BlockKind::Identity { first, last, job, department, company } => {
             let name = [first.trim(), last.trim()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" ");
@@ -290,12 +363,12 @@ fn block(c: &mut Ctx, b: &Block, column: u32) -> String {
         }
         BlockKind::Logo { image, link: href, .. } | BlockKind::Banner { image, link: href, .. } => {
             let Some((w, crop)) = image_geometry(&b.kind, column) else { return String::new() };
-            let Some(img) = img_tag(c, b.id, image, w, crop) else { return String::new() };
+            let Some(img) = img_tag(c, b.id, image, w, crop, b.style.opacity) else { return String::new() };
             link(href, "text-decoration:none", &img)
         }
         BlockKind::Photo { image, shape, .. } => {
             let Some((w, crop)) = image_geometry(&b.kind, column) else { return String::new() };
-            if let Some(img) = img_tag(c, b.id, image, w, crop) {
+            if let Some(img) = img_tag(c, b.id, image, w, crop, b.style.opacity) {
                 return img;
             }
             // Pas de photo : initiales dans une pastille (ronde sauf dans Outlook classique).
@@ -305,8 +378,10 @@ fn block(c: &mut Ctx, b: &Block, column: u32) -> String {
                 Shape::Square => "0".to_string(),
             };
             format!(
-                "<table role=\"presentation\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\"><tr><td width=\"{w}\" height=\"{w}\" align=\"center\" valign=\"middle\" bgcolor=\"{INITIALS_BG}\" style=\"width:{w}px;height:{w}px;border-radius:{r};font-size:{}px;font-weight:bold;color:{text}\">{}</td></tr></table>",
+                "<table role=\"presentation\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\"><tr><td width=\"{w}\" height=\"{w}\" align=\"center\" valign=\"middle\" bgcolor=\"{}\" style=\"width:{w}px;height:{w}px;border-radius:{r};font-size:{}px;font-weight:bold;color:{}\">{}</td></tr></table>",
+                st.primary(INITIALS_BG).hex(),
                 w * 3 / 10,
+                st.fade(theme.text).hex(),
                 esc(&initials(c.sig))
             )
         }
@@ -331,36 +406,117 @@ fn block(c: &mut Ctx, b: &Block, column: u32) -> String {
         }
         BlockKind::Separator { style, thickness } => match style {
             SeparatorStyle::Line => format!(
-                "<table role=\"presentation\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" width=\"100%\"><tr><td height=\"{t}\" style=\"height:{t}px;border-top:{t}px solid {RULE};font-size:0;line-height:0\">&nbsp;</td></tr></table>",
-                t = (*thickness).clamp(1, 4)
+                "<table role=\"presentation\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" width=\"100%\"><tr><td height=\"{t}\" style=\"height:{t}px;border-top:{t}px solid {rule};font-size:0;line-height:0\">&nbsp;</td></tr></table>",
+                t = (*thickness).clamp(1, 4),
+                rule = st.primary(RULE).hex()
             ),
             SeparatorStyle::Space => "<div style=\"height:12px;line-height:12px;font-size:0\">&nbsp;</div>".to_string(),
         },
         BlockKind::Button { text: label, link: href } => {
             let Some(u) = safe_url(href) else { return String::new() };
             format!(
-                "<table role=\"presentation\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\"><tr><td bgcolor=\"{accent}\" style=\"border-radius:4px;padding:8px 16px\"><a href=\"{}\" style=\"color:#FFFFFF;font-weight:bold;text-decoration:none\">{}</a></td></tr></table>",
+                "<table role=\"presentation\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\"><tr><td bgcolor=\"{bg}\" style=\"border-radius:4px;padding:8px 16px\"><a href=\"{}\" style=\"color:#FFFFFF;font-weight:bold;text-decoration:none\">{}</a></td></tr></table>",
                 esc(&u),
-                esc(label.trim())
+                esc(label.trim()),
+                bg = st.primary(theme.accent).hex()
             )
+        }
+        BlockKind::Shape { shape, fill, image, link: href, .. } => {
+            let Some((w, crop)) = image_geometry(&b.kind, column) else { return String::new() };
+            if let Some(img) = img_tag(c, b.id, image, w, crop, b.style.opacity) {
+                return link(href, "text-decoration:none", &img);
+            }
+            // Sans image : cellule colorée (coins carrés dans Outlook classique).
+            let Crop::Cover(h, _) = crop else { return String::new() };
+            let r = match shape {
+                Shape::Round => "50%".to_string(),
+                Shape::Rounded => format!("{}px", w.min(h) / 5),
+                Shape::Square => "0".to_string(),
+            };
+            let cell = format!(
+                "<table role=\"presentation\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\"><tr><td width=\"{w}\" height=\"{h}\" bgcolor=\"{fill}\" style=\"width:{w}px;height:{h}px;border-radius:{r};font-size:0;line-height:0\">&nbsp;</td></tr></table>",
+                fill = st.fade(*fill).hex()
+            );
+            link(href, "text-decoration:none", &cell)
+        }
+        BlockKind::Text { text: body, size, bold, align, link: href } => {
+            if body.trim().is_empty() {
+                return String::new();
+            }
+            let weight = if *bold { "bold" } else { "normal" };
+            let inner = esc(body.trim()).replace('\n', "<br>");
+            let inner = link(href, &format!("color:{text};text-decoration:underline"), &inner);
+            format!("<div style=\"font-size:{}px;font-weight:{weight};text-align:{};color:{text}\">{inner}</div>", (*size).clamp(8, 32), align.css())
+        }
+        BlockKind::Qr { content, size, url } => {
+            let content = content.trim();
+            let w = (*size as u32).clamp(48, column.max(48));
+            let Some(r) = c.cache.qr(content, w, st.primary(theme.text)).cloned() else { return String::new() };
+            let hosted = url.trim();
+            let src = if c.mode == ImageMode::Linked && (hosted.starts_with("https://") || hosted.starts_with("http://")) {
+                hosted.to_string()
+            } else if c.mode == ImageMode::Folder {
+                let name = format!("images/qr-{}.png", b.id);
+                c.out.files.push((name.clone(), r.bytes.clone()));
+                c.out.image_sizes.push((b.id, r.bytes.len()));
+                name
+            } else {
+                if c.mode == ImageMode::Linked {
+                    c.out.missing_urls.push(b.id);
+                }
+                c.out.image_sizes.push((b.id, r.bytes.len()));
+                r.data_uri()
+            };
+            let img = format!("<img src=\"{}\" width=\"{}\" height=\"{}\" alt=\"{}\" style=\"display:block;border:0;width:{}px;height:{}px;\">", esc(&src), r.width, r.height, esc(content), r.width, r.height);
+            link(content, "text-decoration:none", &img)
+        }
+        BlockKind::Web { url, mode, width, height, live, image, title, description } => {
+            let Some(page) = crate::web::page_url(url) else { return String::new() };
+            let Some((iw, crop)) = image_geometry(&b.kind, column) else { return String::new() };
+            // Mise à jour automatique : l'image publiée par le site, relue à chaque ouverture.
+            let img = match (live, image.url.trim()) {
+                (true, u) if u.starts_with("https://") || u.starts_with("http://") => {
+                    let h = if let Crop::Cover(h, _) = crop { h } else { iw };
+                    Some(format!("<img src=\"{}\" width=\"{iw}\" height=\"{h}\" alt=\"{}\" style=\"display:block;border:0;width:{iw}px;height:{h}px;object-fit:cover\">", esc(u), esc(if title.trim().is_empty() { &page } else { title.trim() })))
+                }
+                _ => img_tag(c, b.id, image, iw, crop, b.style.opacity),
+            };
+            let host = page.split('/').nth(2).unwrap_or_default().to_string();
+            match mode {
+                crate::model::WebMode::Image => img.map(|i| link(&page, "text-decoration:none", &i)).unwrap_or_default(),
+                crate::model::WebMode::Card => {
+                    let w = (*width as u32).clamp(160, column.max(160));
+                    let h = (*height as u32).clamp(48, MAX_SHAPE_HEIGHT);
+                    let thumb = img.map(|i| format!("<td width=\"{iw}\" valign=\"top\" style=\"width:{iw}px\">{}</td>", link(&page, "text-decoration:none", &i))).unwrap_or_default();
+                    let title = if title.trim().is_empty() { host.clone() } else { title.trim().to_string() };
+                    format!(
+                        "<table role=\"presentation\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" width=\"{w}\" style=\"width:{w}px;border:1px solid {rule};border-radius:6px;border-collapse:separate\"><tr>{thumb}<td valign=\"top\" height=\"{h}\" style=\"padding:8px 12px;vertical-align:top\"><div style=\"font-weight:bold;color:{text}\">{}</div><div style=\"font-size:12px;color:{muted}\">{}</div><div style=\"font-size:11px;color:{accent}\">{}</div></td></tr></table>",
+                        link(&page, &format!("color:{text};text-decoration:none"), &esc(&title)),
+                        esc(description.trim()),
+                        esc(&host),
+                        rule = st.primary(RULE).hex()
+                    )
+                }
+            }
         }
         BlockKind::Legal { text: legal, size } => {
             if legal.trim().is_empty() {
                 return String::new();
             }
-            format!("<div style=\"font-size:{}px;line-height:1.4;color:{muted}\">{}</div>", (*size).clamp(8, 16), esc(legal.trim()).replace('\n', "<br>"))
+            format!("<div style=\"font-size:{}px;line-height:1.4;color:{}\">{}</div>", (*size).clamp(8, 16), st.primary(theme.muted).hex(), esc(legal.trim()).replace('\n', "<br>"))
         }
     }
 }
 
 /// Balise `<img>` de l'image d'un bloc, selon le mode ; `None` si le bloc n'a pas d'image.
-fn img_tag(c: &mut Ctx, block_id: u64, image: &ImageRef, width: u32, crop: Crop) -> Option<String> {
+fn img_tag(c: &mut Ctx, block_id: u64, image: &ImageRef, width: u32, crop: Crop, opacity: u8) -> Option<String> {
     let url = image.url.trim();
     let linked = (url.starts_with("https://") || url.starts_with("http://")).then(|| url.to_string());
-    let rendered = image.asset.as_deref().and_then(|a| c.cache.get(c.project, a, width, crop).cloned());
+    let rendered = image.asset.as_deref().and_then(|a| c.cache.get(c.project, a, width, crop, opacity).cloned());
     let height = match (&rendered, crop) {
         (Some(r), _) => r.height,
         (None, Crop::Square(_)) => width,
+        (None, Crop::Cover(h, _)) => h,
         // Image seulement liée : hauteur inconnue, le client garde les proportions.
         (None, Crop::Fit) => 0,
     };
@@ -421,9 +577,12 @@ pub fn plain_text(sig: &Signature) -> String {
                 }
             }
             BlockKind::Button { text, link } if !link.trim().is_empty() => lines.push(format!("{} : {}", text.trim(), link.trim())),
-            BlockKind::Logo { link, .. } | BlockKind::Banner { link, .. } if !link.trim().is_empty() => lines.push(link.trim().to_string()),
+            BlockKind::Logo { link, .. } | BlockKind::Banner { link, .. } | BlockKind::Shape { link, .. } if !link.trim().is_empty() => lines.push(link.trim().to_string()),
             BlockKind::Separator { .. } => lines.push(String::new()),
             BlockKind::Legal { text, .. } if !text.trim().is_empty() => lines.push(text.trim().to_string()),
+            BlockKind::Text { text, link, .. } if !text.trim().is_empty() => lines.push(if link.trim().is_empty() { text.trim().to_string() } else { format!("{} : {}", text.trim(), link.trim()) }),
+            BlockKind::Qr { content, .. } if !content.trim().is_empty() => lines.push(content.trim().to_string()),
+            BlockKind::Web { url, title, .. } if !url.trim().is_empty() => lines.push(if title.trim().is_empty() { url.trim().to_string() } else { format!("{} : {}", title.trim(), url.trim()) }),
             _ => {}
         }
     }
@@ -533,6 +692,63 @@ mod tests {
         assert_eq!(folder.files.len(), 1);
         assert!(folder.html.contains(&format!("src=\"images/image-{id}.png\"")));
         assert!(folder.html.contains("height=\"80\""));
+    }
+
+    #[test]
+    fn shapes_are_colored_cells_or_images_cut_to_the_frame() {
+        let mut p = project();
+        let mut shape = p.new_block(Kind::Shape);
+        let id = shape.id;
+        p.signatures[0].blocks.push(shape.clone());
+        let out = build(&p, &p.signatures[0], ImageMode::Folder, &mut ImageCache::default());
+        assert!(out.html.contains("width=\"120\" height=\"60\" bgcolor=\"#C25A1C\""));
+        let img = image::RgbaImage::from_pixel(300, 300, image::Rgba([10, 10, 10, 255]));
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(img).write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+        p.images.insert("sq".into(), bytes.into_inner());
+        if let BlockKind::Shape { image, .. } = &mut shape.kind {
+            image.asset = Some("sq".into());
+        }
+        *p.signatures[0].blocks.last_mut().unwrap() = shape;
+        let out = build(&p, &p.signatures[0], ImageMode::Folder, &mut ImageCache::default());
+        assert!(out.html.contains(&format!("src=\"images/image-{id}.png\" width=\"120\" height=\"60\"")), "{}", out.html);
+    }
+
+    #[test]
+    fn free_layout_becomes_rows_of_cells_with_spacers() {
+        let mut p = project();
+        let sig = &mut p.signatures[0];
+        sig.layout = Layout::Free;
+        let at = [(0, 0), (104, 0), (104, 40), (104, 96), (0, 128), (0, 144)];
+        for (b, (x, y)) in sig.blocks.iter_mut().zip(at) {
+            b.pos = Some(crate::model::Pos { x, y });
+        }
+        let out = build(&p, &p.signatures[0], ImageMode::Linked, &mut ImageCache::default());
+        // Photo (84) puis cellule d'espacement de 20 px, puis la colonne de texte (456 px).
+        assert!(out.html.contains("<td width=\"20\" style=\"width:20px;font-size:0;line-height:0\">&nbsp;</td>"), "{}", out.html);
+        assert!(out.html.contains("width=\"456\" style=\"width:456px;vertical-align:top\""));
+        assert!(!out.html.contains("position:"), "jamais de positionnement absolu");
+        assert!(out.html.contains(">PN</td>"));
+    }
+
+    #[test]
+    fn block_color_and_opacity_are_baked_into_the_html() {
+        let mut p = project();
+        let mut t = p.new_block(Kind::Text);
+        t.style = crate::model::BlockStyle { color: Some(crate::model::Rgb(0, 0, 0)), opacity: 50 };
+        p.signatures[0].blocks.push(t);
+        let mut q = p.new_block(Kind::Qr);
+        if let BlockKind::Qr { content, .. } = &mut q.kind {
+            *content = "tel:+41211234567".into();
+        }
+        let qid = q.id;
+        p.signatures[0].blocks.push(q);
+        let out = build(&p, &p.signatures[0], ImageMode::Folder, &mut ImageCache::default());
+        assert!(out.html.contains("color:#808080\">[Votre slogan"), "noir à 50 % sur blanc");
+        assert!(!out.html.contains("opacity"), "jamais de propriété opacity");
+        assert!(out.files.iter().any(|(n, _)| *n == format!("images/qr-{qid}.png")));
+        assert!(out.html.contains("href=\"tel:+41211234567\""));
+        assert!(out.text.contains("tel:+41211234567"));
     }
 
     #[test]
