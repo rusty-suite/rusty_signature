@@ -247,7 +247,11 @@ fn browsers() -> Vec<PathBuf> {
 pub fn capture(raw: &str, w: u32, h: u32) -> Result<Fetched, Error> {
     let url = page_url(raw).ok_or(Error::BadUrl)?;
     let browser = browsers().into_iter().next().ok_or(Error::NoBrowser)?;
-    let dir = std::env::temp_dir().join(format!("rusty_signature_capture_{}", std::process::id()));
+    // Dossier propre à chaque capture : deux captures lancées l'une après l'autre (adresse
+    // saisie puis rendu changé) ne se partagent jamais leurs fichiers.
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("rusty_signature_capture_{}_{n}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| Error::Capture(e.to_string()))?;
     let shot = dir.join("page.png");
@@ -283,7 +287,8 @@ pub fn capture(raw: &str, w: u32, h: u32) -> Result<Fetched, Error> {
             Err(e) => return Err(Error::Capture(e.to_string())),
         }
     }
-    let bytes = std::fs::read(&shot).map_err(|e| Error::Capture(e.to_string()));
+    // Navigateur terminé sans image (page refusée, navigateur déjà ouvert d'une autre façon…).
+    let bytes = std::fs::read(&shot).map_err(|_| Error::Capture("le navigateur n'a pas produit de capture".into()));
     let _ = std::fs::remove_dir_all(&dir);
     let bytes = bytes?;
     crate::images::decode(&bytes).ok_or_else(|| Error::Capture("image".into()))?;
@@ -337,6 +342,16 @@ mod tests {
         assert!(page_url("mailto:a@b.ch").is_none());
         assert_eq!(fetch_card("javascript:alert(1)"), Err(Error::BadUrl));
         assert!(clip(&"a".repeat(300), 10).chars().count() == 10);
+    }
+
+    /// Navigateur réel : deux captures en même temps aboutissent toutes les deux.
+    #[test]
+    #[ignore]
+    fn two_captures_at_once_do_not_collide() {
+        let a = std::thread::spawn(|| capture("https://example.com", 400, 200));
+        let b = std::thread::spawn(|| capture("https://example.com", 300, 120));
+        assert!(a.join().unwrap().is_ok());
+        assert!(b.join().unwrap().is_ok());
     }
 
     /// Réseau réel : lecture de la carte d'une page publique.
