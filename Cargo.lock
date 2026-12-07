@@ -2865,8 +2865,8 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
 name = "rusty_core"
-version = "0.18.0"
-source = "git+https://github.com/rusty-suite/rusty_kit?tag=v0.18.0#3a802c6cff18aa99e7a08a40d4121c3abc27bce3"
+version = "0.19.0"
+source = "git+https://github.com/rusty-suite/rusty_kit?tag=v0.19.0#06d2c7f29a046b381714f6c7bcadcc3ad329f06a"
 dependencies = [
  "chrono",
  "dirs",
@@ -2885,7 +2885,7 @@ dependencies = [
 [[package]]
 name = "rusty_logo"
 version = "0.1.0"
-source = "git+https://github.com/rusty-suite/rusty_kit?tag=v0.18.0#3a802c6cff18aa99e7a08a40d4121c3abc27bce3"
+source = "git+https://github.com/rusty-suite/rusty_kit?tag=v0.19.0#06d2c7f29a046b381714f6c7bcadcc3ad329f06a"
 dependencies = [
  "egui",
 ]
@@ -2915,8 +2915,8 @@ dependencies = [
 
 [[package]]
 name = "rusty_ui"
-version = "0.18.0"
-source = "git+https://github.com/rusty-suite/rusty_kit?tag=v0.18.0#3a802c6cff18aa99e7a08a40d4121c3abc27bce3"
+version = "0.19.0"
+source = "git+https://github.com/rusty-suite/rusty_kit?tag=v0.19.0#06d2c7f29a046b381714f6c7bcadcc3ad329f06a"
 dependencies = [
  "egui",
  "egui-phosphor",

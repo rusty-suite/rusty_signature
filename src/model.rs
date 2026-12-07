@@ -539,7 +539,7 @@ impl Kind {
             Kind::Button => BlockKind::Button { text: t("sample.button"), link: "https://www.example.com".into() },
             Kind::Legal => BlockKind::Legal { text: t("sample.legal"), size: 10 },
             Kind::Text => BlockKind::Text { text: t("sample.text"), size: 13, bold: false, align: Align::Left, link: String::new() },
-            Kind::Web => BlockKind::Web { url: "https://www.example.com".into(), mode: WebMode::Card, width: 360, height: 96, live: false, image: ImageRef::default(), title: String::new(), description: String::new(), caption: true },
+            Kind::Web => BlockKind::Web { url: "https://www.example.com".into(), mode: WebMode::Card, width: 360, height: 96, live: false, image: ImageRef::default(), title: String::new(), description: String::new(), caption: false },
             Kind::Qr => BlockKind::Qr { content: "https://www.example.com".into(), size: 80, url: String::new() },
             Kind::Shape => BlockKind::Shape { shape: Shape::Rounded, width: 120, height: 60, fill: Rgb(0xC2, 0x5A, 0x1C), image: ImageRef::default(), link: String::new() },
         }

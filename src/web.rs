@@ -30,6 +30,15 @@ const CAPTURE_TIMEOUT: Duration = Duration::from_secs(40);
 /// Lecture en cours : adresse demandée et résultat (fil d'arrière-plan).
 pub type Job = std::sync::mpsc::Receiver<Result<(String, Fetched), Error>>;
 
+impl Fetched {
+    fn with_final(mut self, url: String) -> Self {
+        if self.final_url.is_empty() {
+            self.final_url = url;
+        }
+        self
+    }
+}
+
 /// Ce que la lecture d'une page rapporte.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Fetched {
@@ -131,14 +140,14 @@ pub fn fetch_card(raw: &str) -> Result<Fetched, Error> {
     Ok(f)
 }
 
-/// Rendu « Complète » : l'image d'aperçu de la page, sinon une capture de la page.
+/// Rendu « Complète » : capture du site à la largeur du cadre (la page telle qu'elle
+/// s'affiche à cette taille), qui remplit toute la case ; titre et adresse finale lus en
+/// plus. L'image d'aperçu du site (`og:image`) n'est pas utilisée : elle ne montre pas la page.
 pub fn fetch_full(raw: &str, w: u32, h: u32) -> Result<Fetched, Error> {
-    let card = fetch_card(raw)?;
-    if card.image.is_some() {
-        return Ok(card);
-    }
-    let shot = capture(&card.final_url, w, h)?;
-    Ok(Fetched { image: shot.image, ..card })
+    let meta = fetch_card(raw).unwrap_or_default();
+    let url = if meta.final_url.is_empty() { page_url(raw).ok_or(Error::BadUrl)? } else { meta.final_url.clone() };
+    let shot = capture(&url, w, h)?;
+    Ok(Fetched { image: shot.image, image_url: String::new(), ..meta }.with_final(url))
 }
 
 /// Titre, description et image d'aperçu lus dans le HTML d'une page (`og:` d'abord).
