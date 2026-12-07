@@ -37,6 +37,16 @@ impl Rgb {
         egui::Color32::from_rgb(self.0, self.1, self.2)
     }
 
+    pub const WHITE: Rgb = Rgb(0xFF, 0xFF, 0xFF);
+
+    /// Couleur vue à travers une opacité de `opacity` % sur le fond `bg` (les clients
+    /// e-mail ignorent `opacity` : la transparence est calculée d'avance).
+    pub fn blend(self, bg: Rgb, opacity: u8) -> Rgb {
+        let a = opacity.min(100) as u32;
+        let mix = |c: u8, b: u8| ((c as u32 * a + b as u32 * (100 - a) + 50) / 100) as u8;
+        Rgb(mix(self.0, bg.0), mix(self.1, bg.1), mix(self.2, bg.2))
+    }
+
     /// Luminance relative (WCAG), pour les contrastes du vérificateur.
     pub fn luminance(self) -> f32 {
         let c = |v: u8| {
@@ -123,6 +133,38 @@ pub enum Layout {
     /// séparateur, puis le reste en pleine largeur (planche 01). Empilé sur mobile.
     #[default]
     Aside,
+    /// Chaque bloc à sa position (`Block::pos`), posée à la souris sur une grille ; le HTML
+    /// la traduit en lignes et cellules de tableau (voir `layout`).
+    Free,
+}
+
+/// Façon dont un bloc change de taille aux poignées.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Resize {
+    /// Largeur seule (la hauteur suit les proportions de l'image).
+    Width,
+    /// Carré (photo, code QR, pastilles).
+    Square,
+    /// Largeur et hauteur libres (forme).
+    Both,
+}
+
+/// Pas de la grille de placement (px).
+pub const GRID: u16 = 8;
+
+/// Position d'un bloc dans la disposition libre (px depuis le coin haut gauche).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pos {
+    pub x: u16,
+    pub y: u16,
+}
+
+impl Pos {
+    /// Position posée à la souris, calée sur la grille et gardée dans la largeur.
+    pub fn snapped(x: f32, y: f32, width: u16) -> Pos {
+        let snap = |v: f32| ((v.max(0.0) / GRID as f32).round() as u32 * GRID as u32).min(u16::MAX as u32) as u16;
+        Pos { x: snap(x).min(width.saturating_sub(GRID)), y: snap(y) }
+    }
 }
 
 /// Une signature (un onglet de l'éditeur).
@@ -151,7 +193,75 @@ pub struct Block {
     /// Bloc verrouillé dans un modèle d'équipe (phase ultérieure, gardé dans le format).
     #[serde(default)]
     pub locked: bool,
+    /// Position dans la disposition libre (absente : placé à la suite).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pos: Option<Pos>,
+    /// Apparence propre au bloc (clic droit ou panneau) : couleur et opacité.
+    #[serde(default, skip_serializing_if = "BlockStyle::is_default")]
+    pub style: BlockStyle,
     pub kind: BlockKind,
+}
+
+/// Apparence d'un bloc : couleur principale (remplace celle du thème) et opacité.
+///
+/// Couleur principale selon le bloc : texte (identité, coordonnées, texte, mention), fond
+/// des pastilles (réseaux), du bouton, de la pastille d'initiales, filet du séparateur,
+/// modules du code QR. Une forme garde sa propre couleur de remplissage.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlockStyle {
+    #[serde(default)]
+    pub color: Option<Rgb>,
+    /// Opacité en % (100 : opaque). Couleurs mélangées au fond blanc ; images en PNG
+    /// semi-transparent.
+    #[serde(default = "full_opacity")]
+    pub opacity: u8,
+}
+
+fn full_opacity() -> u8 {
+    100
+}
+
+impl Default for BlockStyle {
+    fn default() -> Self {
+        BlockStyle { color: None, opacity: 100 }
+    }
+}
+
+impl BlockStyle {
+    pub const MIN_OPACITY: u8 = 10;
+
+    pub fn is_default(&self) -> bool {
+        *self == BlockStyle::default()
+    }
+
+    /// Couleur principale du bloc (choisie, sinon `theme`), avec l'opacité.
+    pub fn primary(&self, theme: Rgb) -> Rgb {
+        self.fade(self.color.unwrap_or(theme))
+    }
+
+    /// Couleur secondaire du bloc (celle du thème), avec l'opacité.
+    pub fn fade(&self, c: Rgb) -> Rgb {
+        c.blend(Rgb::WHITE, self.opacity.clamp(Self::MIN_OPACITY, 100))
+    }
+}
+
+/// Alignement d'un bloc de texte.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Align {
+    #[default]
+    Left,
+    Center,
+    Right,
+}
+
+impl Align {
+    pub fn css(self) -> &'static str {
+        match self {
+            Align::Left => "left",
+            Align::Center => "center",
+            Align::Right => "right",
+        }
+    }
 }
 
 /// Préfixe des lignes de coordonnées.
@@ -261,6 +371,28 @@ pub enum BlockKind {
     Banner { image: ImageRef, link: String, width: u16 },
     Button { text: String, link: String },
     Legal { text: String, size: u8 },
+    /// Forme libre (rectangle, arrondi, rond / ellipse) : couleur de remplissage, ou image
+    /// déposée dedans, recadrée pour remplir la forme puis découpée à sa forme.
+    Shape { shape: Shape, width: u16, height: u16, fill: Rgb, image: ImageRef, link: String },
+    /// Texte libre (slogan, horaires, citation…), lien facultatif.
+    Text { text: String, size: u8, bold: bool, align: Align, link: String },
+    /// Code QR (site, e-mail, téléphone…), produit sur ce poste ; `url` : copie hébergée
+    /// facultative pour les clients qui bloquent les images intégrées.
+    Qr { content: String, size: u16, url: String },
+    /// Page d'un site : capture (image) ou carte (titre, description, aperçu), dans un cadre
+    /// `width` × `height`. `live` : l'image vient du site à chaque ouverture du message
+    /// (adresse `image.url`), elle suit donc les changements du site.
+    Web { url: String, mode: WebMode, width: u16, height: u16, live: bool, image: ImageRef, title: String, description: String },
+}
+
+/// Rendu d'un bloc Page web.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WebMode {
+    /// Capture de la page.
+    #[default]
+    Image,
+    /// Carte : aperçu, titre, description.
+    Card,
 }
 
 /// Genre d'un bloc, sans contenu : palette d'insertion, libellés, icônes.
@@ -275,11 +407,15 @@ pub enum Kind {
     Banner,
     Button,
     Legal,
+    Shape,
+    Text,
+    Qr,
+    Web,
 }
 
 impl Kind {
     /// Ordre de la palette d'insertion (fiche 01).
-    pub const ALL: [Kind; 9] = [Kind::Identity, Kind::Contact, Kind::Logo, Kind::Photo, Kind::Social, Kind::Separator, Kind::Banner, Kind::Button, Kind::Legal];
+    pub const ALL: [Kind; 13] = [Kind::Identity, Kind::Contact, Kind::Text, Kind::Logo, Kind::Photo, Kind::Social, Kind::Separator, Kind::Banner, Kind::Button, Kind::Legal, Kind::Shape, Kind::Qr, Kind::Web];
 
     /// Clé du nom complet (plan, titre du panneau).
     pub fn key(self) -> &'static str {
@@ -293,6 +429,10 @@ impl Kind {
             Kind::Banner => "blocks.banner",
             Kind::Button => "blocks.button",
             Kind::Legal => "blocks.legal",
+            Kind::Shape => "blocks.shape",
+            Kind::Text => "blocks.text",
+            Kind::Qr => "blocks.qr",
+            Kind::Web => "blocks.web",
         }
     }
 
@@ -317,6 +457,10 @@ impl Kind {
             Kind::Banner => ph::IMAGE_SQUARE,
             Kind::Button => ph::CURSOR_CLICK,
             Kind::Legal => ph::SHIELD,
+            Kind::Shape => ph::SHAPES,
+            Kind::Text => ph::TEXT_T,
+            Kind::Qr => ph::QR_CODE,
+            Kind::Web => ph::GLOBE_SIMPLE,
         }
     }
 
@@ -346,6 +490,10 @@ impl Kind {
                 text: "Ce message et ses pièces jointes sont confidentiels et réservés à leurs destinataires. Si vous l'avez reçu par erreur, merci d'en informer l'expéditeur et de le supprimer.".into(),
                 size: 10,
             },
+            Kind::Text => BlockKind::Text { text: "[Votre slogan ou vos horaires]".into(), size: 13, bold: false, align: Align::Left, link: String::new() },
+            Kind::Web => BlockKind::Web { url: "https://www.example.com".into(), mode: WebMode::Card, width: 360, height: 96, live: false, image: ImageRef::default(), title: String::new(), description: String::new() },
+            Kind::Qr => BlockKind::Qr { content: "https://www.example.com".into(), size: 80, url: String::new() },
+            Kind::Shape => BlockKind::Shape { shape: Shape::Rounded, width: 120, height: 60, fill: Rgb(0xC2, 0x5A, 0x1C), image: ImageRef::default(), link: String::new() },
         }
     }
 }
@@ -362,27 +510,61 @@ impl BlockKind {
             BlockKind::Banner { .. } => Kind::Banner,
             BlockKind::Button { .. } => Kind::Button,
             BlockKind::Legal { .. } => Kind::Legal,
+            BlockKind::Shape { .. } => Kind::Shape,
+            BlockKind::Text { .. } => Kind::Text,
+            BlockKind::Qr { .. } => Kind::Qr,
+            BlockKind::Web { .. } => Kind::Web,
         }
     }
 
     /// Image du bloc, s'il en a une.
     pub fn image(&self) -> Option<&ImageRef> {
         match self {
-            BlockKind::Logo { image, .. } | BlockKind::Photo { image, .. } | BlockKind::Banner { image, .. } => Some(image),
+            BlockKind::Logo { image, .. } | BlockKind::Photo { image, .. } | BlockKind::Banner { image, .. } | BlockKind::Shape { image, .. } | BlockKind::Web { image, .. } => Some(image),
             _ => None,
         }
     }
 
     pub fn image_mut(&mut self) -> Option<&mut ImageRef> {
         match self {
-            BlockKind::Logo { image, .. } | BlockKind::Photo { image, .. } | BlockKind::Banner { image, .. } => Some(image),
+            BlockKind::Logo { image, .. } | BlockKind::Photo { image, .. } | BlockKind::Banner { image, .. } | BlockKind::Shape { image, .. } | BlockKind::Web { image, .. } => Some(image),
             _ => None,
+        }
+    }
+
+    /// Taille réglable aux poignées : (largeur, hauteur) en px et façon de la changer.
+    pub fn size(&self) -> Option<(u16, u16, Resize)> {
+        match self {
+            BlockKind::Logo { width, .. } | BlockKind::Banner { width, .. } => Some((*width, 0, Resize::Width)),
+            BlockKind::Photo { size, .. } | BlockKind::Qr { size, .. } => Some((*size, *size, Resize::Square)),
+            BlockKind::Social { size, .. } => Some((*size, *size, Resize::Square)),
+            BlockKind::Shape { width, height, .. } | BlockKind::Web { width, height, .. } => Some((*width, *height, Resize::Both)),
+            _ => None,
+        }
+    }
+
+    /// Applique une taille venue des poignées (bornée à ce que le bloc accepte).
+    pub fn set_size(&mut self, w: u16, h: u16) {
+        match self {
+            BlockKind::Logo { width, .. } | BlockKind::Banner { width, .. } => *width = w.clamp(16, MAX_WIDTH),
+            BlockKind::Photo { size, .. } => *size = w.max(h).clamp(32, 160),
+            BlockKind::Qr { size, .. } => *size = w.max(h).clamp(48, 240),
+            BlockKind::Social { size, .. } => *size = w.max(h).clamp(14, 40),
+            BlockKind::Shape { width, height, .. } => {
+                *width = w.clamp(4, MAX_WIDTH);
+                *height = h.clamp(4, 400);
+            }
+            BlockKind::Web { width, height, .. } => {
+                *width = w.clamp(120, MAX_WIDTH);
+                *height = h.clamp(48, 400);
+            }
+            _ => {}
         }
     }
 
     /// Le bloc peut se placer à gauche dans la disposition Aside.
     pub fn is_aside(&self) -> bool {
-        matches!(self, BlockKind::Photo { .. } | BlockKind::Logo { .. })
+        matches!(self, BlockKind::Photo { .. } | BlockKind::Logo { .. } | BlockKind::Shape { .. })
     }
 }
 
@@ -420,7 +602,7 @@ impl Project {
 
     /// Nouveau bloc d'exemple.
     pub fn new_block(&mut self, kind: Kind) -> Block {
-        Block { id: self.new_id(), locked: false, kind: kind.sample() }
+        Block { id: self.new_id(), locked: false, pos: None, style: BlockStyle::default(), kind: kind.sample() }
     }
 
     /// Ajoute une signature avec les blocs d'exemple donnés ; renvoie son indice.
@@ -467,6 +649,24 @@ mod tests {
         let t = Theme { fonts: vec!["Trebuchet MS".into(), "Arial;color:red".into(), "sans-serif".into()], ..Default::default() };
         assert_eq!(t.font_family(), "'Trebuchet MS', Arialcolorred, sans-serif");
         assert!(t.has_generic_fallback());
+    }
+
+    #[test]
+    fn opacity_blends_with_white() {
+        let c = Rgb(0, 0, 0);
+        assert_eq!(c.blend(Rgb::WHITE, 100), c);
+        assert_eq!(c.blend(Rgb::WHITE, 0), Rgb::WHITE);
+        assert_eq!(c.blend(Rgb::WHITE, 50), Rgb(128, 128, 128));
+        let st = BlockStyle { color: Some(Rgb(200, 0, 0)), opacity: 100 };
+        assert_eq!(st.primary(Rgb(1, 2, 3)), Rgb(200, 0, 0));
+        assert_eq!(BlockStyle::default().primary(Rgb(1, 2, 3)), Rgb(1, 2, 3));
+    }
+
+    #[test]
+    fn positions_snap_to_the_grid_inside_the_width() {
+        assert_eq!(Pos::snapped(13.0, 20.0, 560), Pos { x: 16, y: 24 });
+        assert_eq!(Pos::snapped(-40.0, -1.0, 560), Pos { x: 0, y: 0 });
+        assert_eq!(Pos::snapped(900.0, 5.0, 560), Pos { x: 552, y: 8 });
     }
 
     #[test]

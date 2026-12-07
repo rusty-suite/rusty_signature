@@ -4,6 +4,9 @@
 use crate::app::{App, AUTHORS, LICENSE, REPOSITORY};
 use rusty_ui::{self as ui_kit, tokens as tk, Text};
 
+/// Largeur maximale du contenu de la fenêtre (pt).
+const SETTINGS_WIDTH: f32 = 460.0;
+
 pub fn show(app: &mut App, ctx: &egui::Context) {
     if !app.show_settings {
         return;
@@ -25,12 +28,19 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         &mut open,
         |ui| {
             ui.spacing_mut().item_spacing.y = tk::SPACE_3;
+            // Largeur bornée : un texte long (chemin) passe à la ligne au lieu d'élargir la fenêtre.
+            ui.set_max_width(SETTINGS_WIDTH);
             ui_kit::setting_row(ui, &lang.t("settings.check_updates"), Some(&lang.t("settings.check_updates_help")), |ui| {
                 let text = lang.t(if check_updates { "settings.on" } else { "settings.off" });
                 ui_kit::slider2(ui, &mut check_updates, &text);
             });
-            ui_kit::setting_row(ui, &lang.t("project.current"), None, |ui| {
-                ui.label(Text::Mono.rich(&project).color(tk::ACCENT_TEAL_TEXT));
+            // Chemin du projet : sur sa propre ligne, coupé n'importe où (un chemin n'a pas
+            // d'espace), complet au survol.
+            ui.vertical(|ui| {
+                ui.label(Text::Label.rich(lang.t("project.current")).color(tk::TEXT_PRIMARY));
+                let mut job = egui::text::LayoutJob::simple(project.clone(), Text::MonoSmall.font(), tk::ACCENT_TEAL_TEXT, ui.available_width());
+                job.wrap.break_anywhere = true;
+                ui.add(egui::Label::new(job)).on_hover_text(&project);
             });
             ui.add_enabled_ui(!checking, |ui| {
                 if ui_kit::button_icon(ui, ui_kit::icons::UPDATE, &lang.t("kit.update_check_now"), ui_kit::ButtonKind::Secondary).clicked() {

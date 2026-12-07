@@ -68,7 +68,7 @@ fn preview(app: &mut App, ui: &mut egui::Ui) {
     // Miniature : le bloc seul sur une petite feuille, au thème du projet.
     // Projet d'exemple au thème du projet (sans ses images : rien à recopier à chaque image).
     let mut sample = crate::model::Project { theme: app.project.theme.clone(), ..Default::default() };
-    sample.signatures = vec![Signature { id: 0, name: String::new(), width: 260, layout: Layout::Stacked, accent_bar: false, blocks: vec![crate::model::Block { id: 1, locked: false, kind: kind.sample() }] }];
+    sample.signatures = vec![Signature { id: 0, name: String::new(), width: 260, layout: Layout::Stacked, accent_bar: false, blocks: vec![crate::model::Block { id: 1, locked: false, pos: None, style: Default::default(), kind: kind.sample() }] }];
     let w = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(egui::vec2(w, 1.0), egui::Sense::hover());
     let painter = ui.painter().clone();

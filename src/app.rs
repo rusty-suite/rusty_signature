@@ -132,6 +132,14 @@ pub struct App {
     pub library_selected: usize,
     /// Heure de l'image en cours (animations du logo).
     pub now: f64,
+    /// Geste en cours sur la feuille (déplacer, redimensionner).
+    pub gesture: Option<crate::ui::editor::Gesture>,
+    /// Fichier glissé au-dessus de la feuille : objet visé.
+    pub drop_hint: crate::ui::editor::DropHint,
+    /// Lectures de pages web en cours (bloc, résultat).
+    web_jobs: Vec<(u64, Receiver<Result<crate::web::Fetched, crate::web::Error>>)>,
+    /// Dernier dessin de la feuille : zone de chaque bloc, origine et échelle.
+    pub last_painted: (Vec<(u64, egui::Rect)>, egui::Pos2, f32),
 }
 
 impl App {
@@ -185,6 +193,10 @@ impl App {
             image_mode: BTreeMap::new(),
             library_selected: 0,
             now: 0.0,
+            gesture: None,
+            drop_hint: Default::default(),
+            web_jobs: Vec::new(),
+            last_painted: (Vec::new(), egui::Pos2::ZERO, 1.0),
         };
         // Projet passé en argument (« Ouvrir avec »), sinon le dernier.
         let from_args = args.iter().map(PathBuf::from).find(|p| p.join("projet.toml").is_file());
@@ -220,6 +232,11 @@ impl App {
                 self.revision += 1;
                 self.settings.project = Some(path.to_path_buf());
                 self.save_settings();
+                // Pages web suivies automatiquement : relues à l'ouverture.
+                let live: Vec<u64> = self.project.signatures.iter().flat_map(|s| s.blocks.iter()).filter(|b| matches!(b.kind, crate::model::BlockKind::Web { live: true, .. })).map(|b| b.id).collect();
+                for id in live {
+                    self.start_web_fetch(id);
+                }
             }
             Err(e) => {
                 log::warn!("Projet illisible : {e}");
@@ -320,6 +337,77 @@ impl App {
             self.undo.push(self.snapshot());
             self.restore(s);
             self.last_edit = f64::NEG_INFINITY;
+        }
+    }
+
+    // ── Pages web ───────────────────────────────────────────────────────────
+
+    pub fn web_busy(&self, id: u64) -> bool {
+        self.web_jobs.iter().any(|(b, _)| *b == id)
+    }
+
+    /// Lit la page du bloc `id` en arrière-plan (capture ou carte selon son mode).
+    pub fn start_web_fetch(&mut self, id: u64) {
+        if self.web_busy(id) {
+            return;
+        }
+        let Some(crate::model::BlockKind::Web { url, mode, width, height, .. }) = self.project.signatures.iter().flat_map(|s| s.blocks.iter()).find(|b| b.id == id).map(|b| b.kind.clone()) else { return };
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let r = match mode {
+                crate::model::WebMode::Image => crate::web::capture(&url, width as u32, height as u32),
+                crate::model::WebMode::Card => crate::web::fetch_card(&url),
+            };
+            let _ = tx.send(r);
+        });
+        self.web_jobs.push((id, rx));
+    }
+
+    /// Résultats des lectures : image gardée dans le projet, titre, description, adresse
+    /// de l'image d'aperçu du site (mise à jour automatique).
+    fn poll_web(&mut self, ctx: &egui::Context) {
+        if self.web_jobs.is_empty() {
+            return;
+        }
+        ctx.request_repaint_after(std::time::Duration::from_millis(300));
+        let mut done = Vec::new();
+        self.web_jobs.retain(|(id, rx)| match rx.try_recv() {
+            Ok(r) => {
+                done.push((*id, r));
+                false
+            }
+            Err(mpsc::TryRecvError::Empty) => true,
+            Err(mpsc::TryRecvError::Disconnected) => false,
+        });
+        for (id, r) in done {
+            match r {
+                Ok(f) => {
+                    let asset = f.image.clone().and_then(|bytes| crate::project::add_image(&mut self.project, bytes).ok());
+                    if let Some(crate::model::BlockKind::Web { mode, image, title, description, .. }) = self.project.signatures.iter_mut().flat_map(|s| s.blocks.iter_mut()).find(|b| b.id == id).map(|b| &mut b.kind) {
+                        if asset.is_some() {
+                            image.asset = asset;
+                        }
+                        if !f.title.is_empty() {
+                            *title = f.title;
+                        }
+                        if !f.description.is_empty() {
+                            *description = f.description;
+                        }
+                        // Carte : l'image d'aperçu publiée par le site (suivie en mode auto).
+                        if *mode == crate::model::WebMode::Card && !f.image_url.is_empty() {
+                            image.url = f.image_url;
+                        }
+                        self.dirty = true;
+                        self.revision += 1;
+                    }
+                }
+                Err(crate::web::Error::NoBrowser) => {
+                    self.toasts.push(Tone::Warning, self.lang.t("web.no_browser"), self.lang.t("web.no_browser_text"));
+                }
+                Err(e) => {
+                    self.toasts.push(Tone::Error, self.lang.t("web.failed"), e.to_string());
+                }
+            }
         }
     }
 
@@ -604,6 +692,7 @@ impl eframe::App for App {
         self.zones.begin_frame(ctx);
         self.key_help.begin_frame(ctx);
         self.poll_kit(ctx);
+        self.poll_web(ctx);
         self.shortcuts(ctx);
 
         let before = self.snapshot();
@@ -628,4 +717,5 @@ impl eframe::App for App {
         self.zones.end_frame(ctx);
     }
 }
+
 
