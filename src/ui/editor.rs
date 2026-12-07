@@ -37,20 +37,80 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
 
 // ── Clavier ─────────────────────────────────────────────────────────────────
 
+/// Préfixe du presse-papiers d'un bloc copié (Ctrl+C) : collé ici ou dans une autre fenêtre.
+const CLIPBOARD_PREFIX: &str = "rusty-signature-bloc\n";
+
 fn keyboard(app: &mut App, ctx: &egui::Context) {
+    // Dans un champ de texte, les touches (flèches, copier, coller…) sont celles du champ.
     if ctx.wants_keyboard_input() {
         return;
     }
-    let (up, down, alt_up, alt_down, dup, del) = ctx.input_mut(|i| {
+    use egui::{Key, Modifiers as M};
+    let free = app.current().is_some_and(|s| s.layout == Layout::Free);
+    let (alt_up, alt_down, dup, del, esc) = ctx.input_mut(|i| {
         (
-            i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
-            i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
-            i.consume_key(egui::Modifiers::ALT, egui::Key::ArrowUp),
-            i.consume_key(egui::Modifiers::ALT, egui::Key::ArrowDown),
-            i.consume_key(egui::Modifiers::COMMAND, egui::Key::D),
-            i.consume_key(egui::Modifiers::NONE, egui::Key::Delete),
+            i.consume_key(M::ALT, Key::ArrowUp),
+            i.consume_key(M::ALT, Key::ArrowDown),
+            i.consume_key(M::COMMAND, Key::D),
+            i.consume_key(M::NONE, Key::Delete) || i.consume_key(M::NONE, Key::Backspace),
+            i.consume_key(M::NONE, Key::Escape),
         )
     });
+    // Flèches : en disposition libre, déplacent le bloc choisi (8 px, 1 px avec Maj) ;
+    // sinon, choisissent le bloc précédent / suivant.
+    let (mut dx, mut dy, mut up, mut down) = (0i32, 0i32, false, false);
+    ctx.input_mut(|i| {
+        for (key, x, y) in [(Key::ArrowLeft, -1, 0), (Key::ArrowRight, 1, 0), (Key::ArrowUp, 0, -1), (Key::ArrowDown, 0, 1)] {
+            let fine = i.consume_key(M::SHIFT, key);
+            let step = if fine { 1 } else if i.consume_key(M::NONE, key) { model::GRID as i32 } else { 0 };
+            if step > 0 {
+                dx += x * step;
+                dy += y * step;
+                up |= y < 0;
+                down |= y > 0;
+            }
+        }
+    });
+    // Copier, couper, coller un bloc (egui transforme Ctrl+C / X / V en événements).
+    let (copy, cut, paste) = ctx.input(|i| {
+        let mut out = (false, false, None);
+        for e in &i.events {
+            match e {
+                egui::Event::Copy => out.0 = true,
+                egui::Event::Cut => out.1 = true,
+                egui::Event::Paste(t) => out.2 = Some(t.clone()),
+                _ => {}
+            }
+        }
+        out
+    });
+    if esc {
+        app.selected = None;
+    }
+    if copy || cut {
+        if let Some(i) = selected_index(app) {
+            if let Ok(text) = toml::to_string(&app.project.signatures[app.active].blocks[i]) {
+                ctx.copy_text(format!("{CLIPBOARD_PREFIX}{text}"));
+            }
+            if cut {
+                delete_selected(app);
+            }
+        }
+    }
+    if let Some(text) = paste {
+        paste_block(app, &text);
+    }
+    if free && app.selected.is_some() && (dx != 0 || dy != 0) {
+        let width = app.current().map(|s| s.width).unwrap_or(model::DEFAULT_WIDTH);
+        if let Some(b) = app.selected.and_then(|id| block_mut(app, id)) {
+            let p = b.pos.unwrap_or_default();
+            let x = (p.x as i32 + dx).clamp(0, width.saturating_sub(model::GRID) as i32);
+            let y = (p.y as i32 + dy).max(0);
+            b.pos = Some(Pos { x: x as u16, y: y.min(u16::MAX as i32) as u16 });
+        }
+        up = false;
+        down = false;
+    }
     let Some(sig) = app.current() else { return };
     let ids: Vec<u64> = sig.blocks.iter().map(|b| b.id).collect();
     let pos = app.selected.and_then(|id| ids.iter().position(|x| *x == id));
@@ -74,6 +134,25 @@ fn keyboard(app: &mut App, ctx: &egui::Context) {
     if del {
         delete_selected(app);
     }
+}
+
+/// Colle un bloc copié (texte du presse-papiers) après le bloc choisi ; nouveaux
+/// identifiants, décalé de deux cases en disposition libre. Un texte quelconque est ignoré.
+fn paste_block(app: &mut App, text: &str) {
+    let Some(body) = text.strip_prefix(CLIPBOARD_PREFIX) else { return };
+    let Ok(mut block) = toml::from_str::<Block>(body) else { return };
+    block.id = app.project.new_id();
+    // Une image d'un autre projet n'est pas disponible ici : seule son adresse en ligne reste.
+    if let Some(img) = block.kind.image_mut() {
+        if img.asset.as_ref().is_some_and(|a| !app.project.images.contains_key(a)) {
+            img.asset = None;
+        }
+    }
+    if let Some(p) = block.pos.as_mut() {
+        p.x = p.x.saturating_add(2 * model::GRID);
+        p.y = p.y.saturating_add(2 * model::GRID);
+    }
+    insert_block(app, block);
 }
 
 fn selected_index(app: &App) -> Option<usize> {
@@ -110,7 +189,8 @@ fn delete_selected(app: &mut App) {
 
 /// Insère un bloc après le bloc choisi (à la fin sans choix) et le choisit.
 pub fn insert(app: &mut App, kind: Kind) {
-    let mut block = app.project.new_block(kind);
+    let lang = app.lang.clone();
+    let mut block = app.project.new_block(kind, &|k| lang.t(k));
     let id = block.id;
     // Disposition libre : sous le bloc le plus bas.
     if let Some(sig) = app.current().filter(|s| s.layout == Layout::Free) {
@@ -154,10 +234,27 @@ fn tabs(app: &mut App, ui: &mut egui::Ui) {
         app.active = i;
         app.selected = None;
     }
-    if ev.add.is_some_and(|r| r.clicked()) {
-        let name = lang.t("common.new_signature");
-        app.active = app.project.add_signature(&name, &[Kind::Identity, Kind::Contact]);
-        app.selected = None;
+    // « + » : menu des modèles de signature.
+    if let Some(add) = ev.add {
+        let id = ui.make_persistent_id("sig_templates");
+        if add.clicked() {
+            ui.memory_mut(|m| m.toggle_popup(id));
+        }
+        let mut chosen = None;
+        egui::popup::popup_below_widget(ui, id, &add, egui::PopupCloseBehavior::CloseOnClick, |ui| {
+            ui.set_min_width(260.0);
+            pe::panel_title(ui, &lang.t("templates.title"));
+            for (i, tpl) in crate::templates::ALL.iter().enumerate() {
+                let r = ui.add(egui::Button::new(Text::Label.rich(lang.t(tpl.name))).frame(false)).on_hover_text(lang.t(tpl.about));
+                if r.clicked() {
+                    chosen = Some(i);
+                }
+            }
+        });
+        if let Some(i) = chosen {
+            app.active = crate::templates::add(&mut app.project, i, &|k| lang.t(k));
+            app.selected = None;
+        }
     }
     if let Some(i) = duplicate {
         let mut copy = app.project.signatures[i].clone();
@@ -235,7 +332,8 @@ fn sheet(app: &mut App, ui: &mut egui::Ui) {
     let checks = app.checks(None);
     egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
         ui.add_space(tk::SPACE_6);
-        let sheet_w = (sig.width as f32 + 2.0 * SHEET_PAD) * scale;
+        // Largeur de la feuille : signature, sa marge et le bord de la feuille.
+        let sheet_w = (sig.width as f32 + 2.0 * sig.padding.min(model::MAX_PADDING) as f32 + 2.0 * SHEET_PAD) * scale;
         let left = ((ui.available_width() - sheet_w) / 2.0).max(tk::SPACE_4);
         let top = ui.cursor().min;
         let origin = egui::pos2(top.x + left, top.y);
@@ -356,7 +454,8 @@ fn sheet(app: &mut App, ui: &mut egui::Ui) {
         ui.add_space(tk::SPACE_2);
         ui.horizontal(|ui| {
             ui.add_space(left);
-            ui.label(Text::Caption.rich(lang.t("editor.sheet_hint")).color(tk::TEXT_MUTED));
+            ui.set_max_width(left + sheet_w);
+            ui.add(egui::Label::new(Text::Caption.rich(lang.t("editor.sheet_hint")).color(tk::TEXT_MUTED)).wrap());
         });
         ui.add_space(tk::SPACE_6);
     });
@@ -539,7 +638,8 @@ fn handle_drop(app: &mut App, path: &std::path::Path) {
 /// Nouveau bloc Logo avec l'image du fichier, après le bloc choisi (ou au point `at` en
 /// disposition libre).
 fn insert_image_block(app: &mut App, path: &std::path::Path, at: Option<Pos>) {
-    let mut block = app.project.new_block(Kind::Logo);
+    let lang = app.lang.clone();
+    let mut block = app.project.new_block(Kind::Logo, &|k| lang.t(k));
     let free = app.current().is_some_and(|s| s.layout == Layout::Free);
     if free {
         block.pos = at.or_else(|| app.current().map(|s| crate::layout::below_all(s, &app.project.theme)));
@@ -582,6 +682,66 @@ fn signature_properties(app: &mut App, ui: &mut egui::Ui) {
         let t = lang.t(if sig.accent_bar { "settings.on" } else { "settings.off" });
         ui_kit::slider2(ui, &mut sig.accent_bar, &t);
     });
+    // Marges : autour de la signature et entre les blocs ; « Sans marge » remet tout à 0.
+    pe::panel_title(ui, &lang.t("margins.title"));
+    ui_kit::setting_row(ui, &lang.t("margins.padding"), None, |ui| {
+        ui.add(egui::DragValue::new(&mut sig.padding).range(0..=model::MAX_PADDING).suffix(" px"));
+    });
+    ui_kit::setting_row(ui, &lang.t("margins.gap"), None, |ui| {
+        ui.add(egui::DragValue::new(&mut sig.gap).range(0..=model::MAX_GAP).suffix(" px"));
+    });
+    if ui_kit::button(ui, &lang.t("margins.none"), ButtonKind::Secondary).clicked() {
+        sig.padding = 0;
+        sig.gap = 0;
+    }
+    // Fond : transparent, couleur ou image.
+    pe::panel_title(ui, &lang.t("background.title"));
+    let mut kind = match sig.background {
+        model::Background::None => 0usize,
+        model::Background::Color(_) => 1,
+        model::Background::Image { .. } => 2,
+    };
+    let kinds = [lang.t("background.none"), lang.t("background.color"), lang.t("background.image")];
+    ui_kit::setting_row(ui, &lang.t("background.kind"), None, |ui| {
+        if ui_kit::select(ui, "bg_kind", &mut kind, &kinds) {
+            sig.background = match kind {
+                1 => model::Background::Color(Rgb(0xF6, 0xF7, 0xF9)),
+                2 => model::Background::Image { image: Default::default(), fallback: Rgb(0xF6, 0xF7, 0xF9) },
+                _ => model::Background::None,
+            };
+        }
+    });
+    let mut pick_bg = false;
+    match &mut sig.background {
+        model::Background::None => {
+            ui.label(Text::Caption.rich(lang.t("background.none_help")).color(tk::TEXT_MUTED));
+        }
+        model::Background::Color(c) => color_row(ui, &lang.t("background.color"), c),
+        model::Background::Image { image, fallback } => {
+            if ui_kit::button_icon(ui, ph::IMAGE, &lang.t("image.choose_image"), ButtonKind::Secondary).clicked() {
+                pick_bg = true;
+            }
+            field(ui, &lang.t("fields.image_url"), &mut image.url, true);
+            color_row(ui, &lang.t("background.fallback"), fallback);
+            ui.label(Text::Caption.rich(lang.t("background.image_help")).color(tk::TEXT_MUTED));
+        }
+    }
+    if pick_bg {
+        if let Some(path) = rfd::FileDialog::new().add_filter(lang.t("fields.images"), &["png", "jpg", "jpeg"]).pick_file() {
+            match crate::project::import_image(&mut app.project, &path) {
+                Ok(name) => {
+                    if let Some(model::Background::Image { image, .. }) = app.project.signatures.get_mut(app.active).map(|s| &mut s.background) {
+                        image.asset = Some(name);
+                    }
+                }
+                Err(e) => {
+                    app.toasts.push(Tone::Error, lang.t("fields.image_refused"), e.to_string());
+                }
+            }
+        }
+        return;
+    }
+    let Some(sig) = app.project.signatures.get_mut(app.active) else { return };
     // Passage à « Libre » : chaque bloc garde la place où il était dessiné.
     if sig.layout == Layout::Free && before != Layout::Free {
         sig.layout = before;
@@ -639,6 +799,7 @@ fn block_properties(app: &mut App, ui: &mut egui::Ui, i: usize) {
     let mut pick_image = false;
     let mut remove_image = false;
     let mut refresh_web = false;
+    let mut typed_url = false;
     let web_busy = app.web_busy(app.project.signatures[app.active].blocks[i].id);
     let Some(sig) = app.project.signatures.get_mut(app.active) else { return };
     let t = |k: &str| lang.t(k);
@@ -749,9 +910,25 @@ fn block_properties(app: &mut App, ui: &mut egui::Ui, i: usize) {
             field(ui, &t("fields.image_url"), url, true);
             ui.label(Text::Caption.rich(t("fields.image_url_help")).color(tk::TEXT_MUTED));
         }
-        BlockKind::Web { url, mode, width, height, live, image, title, description } => {
-            field(ui, &t("fields.web_url"), url, true);
-            choice(ui, "web_mode", &t("fields.web_mode"), mode, &[(model::WebMode::Card, t("fields.web_card")), (model::WebMode::Image, t("fields.web_image"))]);
+        BlockKind::Web { url, mode, width, height, live, image, title, description, caption } => {
+            // Adresse : la page est lue toute seule quand la saisie s'arrête.
+            if field(ui, &t("fields.web_url"), url, true) {
+                typed_url = true;
+            }
+            if !url.trim().is_empty() && crate::web::page_url(url).is_none() {
+                ui.label(Text::Caption.rich(t("fields.web_url_refused")).color(tk::DANGER));
+            }
+            let before_mode = *mode;
+            choice(ui, "web_mode", &t("fields.web_mode"), mode, &[(model::WebMode::Full, t("fields.web_full")), (model::WebMode::Card, t("fields.web_card")), (model::WebMode::Image, t("fields.web_image"))]);
+            if *mode != before_mode {
+                typed_url = true;
+            }
+            if *mode == model::WebMode::Full {
+                ui_kit::setting_row(ui, &t("fields.web_caption"), None, |ui| {
+                    let label = t(if *caption { "settings.on" } else { "settings.off" });
+                    ui_kit::slider2(ui, caption, &label);
+                });
+            }
             ui_kit::setting_row(ui, &t("fields.display_width"), None, |ui| {
                 ui.add(egui::DragValue::new(width).range(120..=MAX_WIDTH).suffix(" px"));
             });
@@ -764,7 +941,12 @@ fn block_properties(app: &mut App, ui: &mut egui::Ui, i: usize) {
                     refresh_web = true;
                 }
             });
-            ui.label(Text::Caption.rich(t(if *mode == model::WebMode::Image { "fields.web_image_help" } else { "fields.web_card_help" })).color(tk::TEXT_MUTED));
+            let help = match mode {
+                model::WebMode::Image => "fields.web_image_help",
+                model::WebMode::Card => "fields.web_card_help",
+                model::WebMode::Full => "fields.web_full_help",
+            };
+            ui.label(Text::Caption.rich(t(help)).color(tk::TEXT_MUTED));
             ui_kit::setting_row(ui, &t("fields.web_live"), None, |ui| {
                 let label = t(if *live { "settings.on" } else { "settings.off" });
                 ui_kit::slider2(ui, live, &label);
@@ -797,6 +979,10 @@ fn block_properties(app: &mut App, ui: &mut egui::Ui, i: usize) {
     if refresh_web {
         let id = app.project.signatures[app.active].blocks[i].id;
         app.start_web_fetch(id);
+    }
+    if typed_url {
+        let id = app.project.signatures[app.active].blocks[i].id;
+        app.web_typing = Some((id, app.now));
     }
     if pick_image {
         if let Some(path) = rfd::FileDialog::new().add_filter(lang.t("fields.images"), &["png", "jpg", "jpeg"]).pick_file() {

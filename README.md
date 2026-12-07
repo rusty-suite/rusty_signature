@@ -19,6 +19,10 @@ signée, portable).
 Blocs : identité, coordonnées, texte, logo, photo, réseaux sociaux, séparateur, bannière,
 bouton, mention légale, forme, code QR, page web.
 
+Modèles : Classique, Minimal, Entreprise, Carte de visite, Moderne, Promotion (bouton « + »
+des onglets ou Bibliothèque). Réglages de la signature : marges, espacement, fond
+(transparent, couleur ou image). Raccourcis : F1.
+
 Sur la feuille : glisser un élément pour le placer librement (grille de 8 px), tirer ses
 coins pour le redimensionner, clic droit pour sa couleur et sa transparence, déposer une
 image sur un objet pour l'y mettre.

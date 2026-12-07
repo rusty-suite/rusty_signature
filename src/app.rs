@@ -130,6 +130,8 @@ pub struct App {
     /// Mode d'image choisi par destination (indice dans `Destination::image_modes`).
     pub image_mode: BTreeMap<String, usize>,
     pub library_selected: usize,
+    /// Bibliothèque : 0 blocs prêts à l'emploi, 1 modèles de signature.
+    pub library_tab: usize,
     /// Heure de l'image en cours (animations du logo).
     pub now: f64,
     /// Geste en cours sur la feuille (déplacer, redimensionner).
@@ -137,7 +139,10 @@ pub struct App {
     /// Fichier glissé au-dessus de la feuille : objet visé.
     pub drop_hint: crate::ui::editor::DropHint,
     /// Lectures de pages web en cours (bloc, résultat).
-    web_jobs: Vec<(u64, Receiver<Result<crate::web::Fetched, crate::web::Error>>)>,
+    web_jobs: Vec<(u64, crate::web::Job)>,
+    /// Adresse de page en cours de saisie (bloc, moment de la dernière frappe) : lue toute
+    /// seule une fois la saisie finie.
+    pub web_typing: Option<(u64, f64)>,
     /// Dernier dessin de la feuille : zone de chaque bloc, origine et échelle.
     pub last_painted: (Vec<(u64, egui::Rect)>, egui::Pos2, f32),
 }
@@ -192,10 +197,12 @@ impl App {
             destination: Destination::default(),
             image_mode: BTreeMap::new(),
             library_selected: 0,
+            library_tab: 1,
             now: 0.0,
             gesture: None,
             drop_hint: Default::default(),
             web_jobs: Vec::new(),
+            web_typing: None,
             last_painted: (Vec::new(), egui::Pos2::ZERO, 1.0),
         };
         // Projet passé en argument (« Ouvrir avec »), sinon le dernier.
@@ -205,6 +212,8 @@ impl App {
             app.open_project(&path);
         } else {
             // Premier lancement : projet d'exemple, enregistré tout de suite à sa place.
+            let lang = app.lang.clone();
+            app.project = Project::new(&|k| lang.t(k));
             app.project_path = path;
             app.save();
         }
@@ -246,7 +255,8 @@ impl App {
     }
 
     pub fn new_project(&mut self, path: PathBuf) {
-        self.project = Project::default();
+        let lang = self.lang.clone();
+        self.project = Project::new(&|k| lang.t(k));
         self.project_path = path;
         self.active = 0;
         self.selected = None;
@@ -348,17 +358,17 @@ impl App {
 
     /// Lit la page du bloc `id` en arrière-plan (capture ou carte selon son mode).
     pub fn start_web_fetch(&mut self, id: u64) {
-        if self.web_busy(id) {
-            return;
-        }
+        // Nouvelle lecture : le résultat d'une lecture précédente du même bloc est ignoré.
+        self.web_jobs.retain(|(b, _)| *b != id);
         let Some(crate::model::BlockKind::Web { url, mode, width, height, .. }) = self.project.signatures.iter().flat_map(|s| s.blocks.iter()).find(|b| b.id == id).map(|b| b.kind.clone()) else { return };
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
             let r = match mode {
                 crate::model::WebMode::Image => crate::web::capture(&url, width as u32, height as u32),
                 crate::model::WebMode::Card => crate::web::fetch_card(&url),
+                crate::model::WebMode::Full => crate::web::fetch_full(&url, width as u32, height as u32),
             };
-            let _ = tx.send(r);
+            let _ = tx.send(r.map(|f| (url, f)));
         });
         self.web_jobs.push((id, rx));
     }
@@ -366,6 +376,15 @@ impl App {
     /// Résultats des lectures : image gardée dans le projet, titre, description, adresse
     /// de l'image d'aperçu du site (mise à jour automatique).
     fn poll_web(&mut self, ctx: &egui::Context) {
+        // Saisie d'une adresse finie depuis 0,8 s : la page est lue toute seule.
+        if let Some((id, at)) = self.web_typing {
+            if self.now - at > 0.8 {
+                self.web_typing = None;
+                self.start_web_fetch(id);
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_millis(200));
+            }
+        }
         if self.web_jobs.is_empty() {
             return;
         }
@@ -381,9 +400,13 @@ impl App {
         });
         for (id, r) in done {
             match r {
-                Ok(f) => {
+                Ok((asked, f)) => {
                     let asset = f.image.clone().and_then(|bytes| crate::project::add_image(&mut self.project, bytes).ok());
-                    if let Some(crate::model::BlockKind::Web { mode, image, title, description, .. }) = self.project.signatures.iter_mut().flat_map(|s| s.blocks.iter_mut()).find(|b| b.id == id).map(|b| &mut b.kind) {
+                    if let Some(crate::model::BlockKind::Web { url, mode, image, title, description, .. }) = self.project.signatures.iter_mut().flat_map(|s| s.blocks.iter_mut()).find(|b| b.id == id).map(|b| &mut b.kind) {
+                        // Adresse résolue (redirections), si la saisie n'a pas changé entre-temps.
+                        if *url == asked && !f.final_url.is_empty() && *url != f.final_url {
+                            *url = f.final_url.clone();
+                        }
                         if asset.is_some() {
                             image.asset = asset;
                         }
@@ -393,8 +416,8 @@ impl App {
                         if !f.description.is_empty() {
                             *description = f.description;
                         }
-                        // Carte : l'image d'aperçu publiée par le site (suivie en mode auto).
-                        if *mode == crate::model::WebMode::Card && !f.image_url.is_empty() {
+                        // Carte, Complète : l'image d'aperçu publiée par le site (suivie en mode auto).
+                        if *mode != crate::model::WebMode::Image && !f.image_url.is_empty() {
                             image.url = f.image_url;
                         }
                         self.dirty = true;
@@ -641,24 +664,53 @@ impl App {
 
     /// Raccourcis valables partout (les touches de l'éditeur sont dans `ui::editor`).
     fn shortcuts(&mut self, ctx: &egui::Context) {
-        let (save, undo, redo) = ctx.input_mut(|i| {
-            (
-                i.consume_key(egui::Modifiers::COMMAND, egui::Key::S),
-                i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z),
-                i.consume_key(egui::Modifiers::COMMAND, egui::Key::Y) || i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::Z),
-            )
+        use egui::{Key, Modifiers as M};
+        // Rétablir avant annuler : egui laisse Maj facultative, Ctrl+Maj+Z serait lu comme Ctrl+Z.
+        let (save, redo, undo, new_sig, open, next_tab, prev_tab) = ctx.input_mut(|i| {
+            let save = i.consume_key(M::COMMAND, Key::S);
+            let redo = i.consume_key(M::COMMAND | M::SHIFT, Key::Z) || i.consume_key(M::COMMAND, Key::Y);
+            let undo = i.consume_key(M::COMMAND, Key::Z);
+            let new_sig = i.consume_key(M::COMMAND, Key::N);
+            let open = i.consume_key(M::COMMAND, Key::O);
+            let prev_tab = i.consume_key(M::COMMAND | M::SHIFT, Key::Tab);
+            let next_tab = i.consume_key(M::COMMAND, Key::Tab);
+            (save, redo, undo, new_sig, open, next_tab, prev_tab)
         });
         if save {
             self.save();
         }
-        // Dans un champ de texte, egui gère sa propre annulation.
-        if !ctx.wants_keyboard_input() {
-            if undo {
-                self.undo();
-            }
+        // Annuler / rétablir agissent sur tout le projet, même depuis un champ : chaque
+        // frappe est déjà une étape de l'historique. Le champ perd le focus pour afficher
+        // la valeur restaurée.
+        if undo || redo {
+            ctx.memory_mut(|m| {
+                if let Some(id) = m.focused() {
+                    m.surrender_focus(id);
+                }
+            });
             if redo {
                 self.redo();
+            } else {
+                self.undo();
             }
+        }
+        if new_sig {
+            let lang = self.lang.clone();
+            self.active = crate::templates::add(&mut self.project, crate::templates::DEFAULT, &|k| lang.t(k));
+            self.selected = None;
+            self.section = Section::Signature;
+        }
+        if open {
+            crate::ui::run_toolbar(self, ctx, crate::ui::ToolbarAction::OpenProject);
+        }
+        let n = self.project.signatures.len().max(1);
+        if next_tab {
+            self.active = (self.active + 1) % n;
+            self.selected = None;
+        }
+        if prev_tab {
+            self.active = (self.active + n - 1) % n;
+            self.selected = None;
         }
     }
 }
@@ -717,5 +769,6 @@ impl eframe::App for App {
         self.zones.end_frame(ctx);
     }
 }
+
 
 

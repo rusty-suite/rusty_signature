@@ -27,6 +27,9 @@ const MAX_IMAGE: u64 = 5 * 1024 * 1024;
 /// Délai maximal d'une capture.
 const CAPTURE_TIMEOUT: Duration = Duration::from_secs(40);
 
+/// Lecture en cours : adresse demandée et résultat (fil d'arrière-plan).
+pub type Job = std::sync::mpsc::Receiver<Result<(String, Fetched), Error>>;
+
 /// Ce que la lecture d'une page rapporte.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Fetched {
@@ -36,6 +39,8 @@ pub struct Fetched {
     pub image_url: String,
     /// Image à garder dans le projet : capture, ou copie de l'image d'aperçu.
     pub image: Option<Vec<u8>>,
+    /// Adresse finale de la page (après redirections), si elle est sûre.
+    pub final_url: String,
 }
 
 #[derive(Debug, PartialEq)]
@@ -58,35 +63,82 @@ impl std::fmt::Display for Error {
     }
 }
 
-/// Adresse http(s) acceptée, sinon `None` (domaine nu complété en https).
+/// Adresse http(s) acceptée, sinon `None` (domaine nu complété en https). Refusées : autres
+/// schémas, identifiants dans l'adresse (`utilisateur@hôte`, souvent un leurre), caractères
+/// qui pourraient sortir d'un attribut HTML.
 pub fn page_url(raw: &str) -> Option<String> {
-    crate::html::safe_url(raw).filter(|u| u.starts_with("https://") || u.starts_with("http://"))
+    let u = crate::html::safe_url(raw).filter(|u| u.starts_with("https://") || u.starts_with("http://"))?;
+    let authority = u.split("://").nth(1).unwrap_or_default().split(['/', '?', '#']).next().unwrap_or_default();
+    (!authority.is_empty() && !authority.contains('@')).then_some(u)
+}
+
+/// Texte lu sur une page, rendu inoffensif : entités décodées une fois, balises retirées,
+/// caractères de contrôle et d'inversion de sens d'écriture (U+202A à U+202E, U+2066 à
+/// U+2069, utilisés pour maquiller un texte) supprimés, espaces regroupés, longueur bornée.
+/// Il est de plus toujours échappé à l'écriture du HTML (`html::esc`).
+pub fn clean_text(raw: &str, max: usize) -> String {
+    let decoded = decode_entities(raw);
+    let mut out = String::with_capacity(decoded.len());
+    let mut in_tag = false;
+    for c in decoded.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' if in_tag => in_tag = false,
+            _ if in_tag => {}
+            c if c.is_control() => out.push(' '),
+            '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{200B}'..='\u{200F}' | '\u{FEFF}' => {}
+            c => out.push(c),
+        }
+    }
+    clip(&out, max)
+}
+
+/// Adresse d'image lue sur une page : seulement http(s), sans identifiants ni caractères
+/// dangereux, sinon vide.
+fn clean_image_url(raw: &str) -> String {
+    page_url(raw).filter(|u| u.len() <= 2048).unwrap_or_default()
 }
 
 fn agent() -> ureq::Agent {
     ureq::AgentBuilder::new().timeout(Duration::from_secs(20)).user_agent(&crate::app::user_agent()).build()
 }
 
-fn get(url: &str, max: u64) -> Result<Vec<u8>, Error> {
+/// Lecture bornée ; renvoie aussi l'adresse finale (redirections suivies, au plus 5).
+fn get(url: &str, max: u64) -> Result<(Vec<u8>, String), Error> {
     let resp = agent().get(url).call().map_err(|e| Error::Network(e.to_string()))?;
+    let final_url = resp.get_url().to_string();
     let mut buf = Vec::new();
     resp.into_reader().take(max + 1).read_to_end(&mut buf).map_err(|e| Error::Network(e.to_string()))?;
     if buf.len() as u64 > max {
         return Err(Error::Network("trop volumineux".into()));
     }
-    Ok(buf)
+    Ok((buf, final_url))
 }
 
 /// Carte : titre, description et image d'aperçu de la page.
 pub fn fetch_card(raw: &str) -> Result<Fetched, Error> {
     let url = page_url(raw).ok_or(Error::BadUrl)?;
-    let html = String::from_utf8_lossy(&get(&url, MAX_HTML)?).to_string();
-    let mut f = parse_meta(&html, &url);
+    let (bytes, final_url) = get(&url, MAX_HTML)?;
+    let html = String::from_utf8_lossy(&bytes).to_string();
+    // Adresse résolue (redirections) ; les adresses citées par la page sont relatives à elle.
+    let base = page_url(&final_url).unwrap_or(url);
+    let mut f = parse_meta(&html, &base);
+    f.final_url = base;
     if !f.image_url.is_empty() {
         // Copie locale de l'aperçu (éditeur, aperçu, mode intégré) ; une image illisible est ignorée.
-        f.image = get(&f.image_url, MAX_IMAGE).ok().filter(|b| crate::images::decode(b).is_some());
+        f.image = get(&f.image_url, MAX_IMAGE).ok().map(|(b, _)| b).filter(|b| crate::images::decode(b).is_some());
     }
     Ok(f)
+}
+
+/// Rendu « Complète » : l'image d'aperçu de la page, sinon une capture de la page.
+pub fn fetch_full(raw: &str, w: u32, h: u32) -> Result<Fetched, Error> {
+    let card = fetch_card(raw)?;
+    if card.image.is_some() {
+        return Ok(card);
+    }
+    let shot = capture(&card.final_url, w, h)?;
+    Ok(Fetched { image: shot.image, ..card })
 }
 
 /// Titre, description et image d'aperçu lus dans le HTML d'une page (`og:` d'abord).
@@ -97,7 +149,7 @@ pub fn parse_meta(html: &str, base: &str) -> Fetched {
             let key = attr(tag, "property").or_else(|| attr(tag, "name")).unwrap_or_default().to_ascii_lowercase();
             if names.contains(&key.as_str()) {
                 if let Some(v) = attr(tag, "content") {
-                    return decode_entities(v.trim());
+                    return v.trim().to_string();
                 }
             }
         }
@@ -108,13 +160,13 @@ pub fn parse_meta(html: &str, base: &str) -> Fetched {
         let lower = head.to_ascii_lowercase();
         if let (Some(a), Some(b)) = (lower.find("<title"), lower.find("</title>")) {
             if let Some(gt) = head[a..b].find('>') {
-                title = decode_entities(head[a + gt + 1..b].trim());
+                title = head[a + gt + 1..b].trim().to_string();
             }
         }
     }
     let description = meta(&["og:description", "twitter:description", "description"]);
     let image = meta(&["og:image", "og:image:url", "twitter:image"]);
-    Fetched { title: clip(&title, 120), description: clip(&description, 240), image_url: absolute(&image, base), image: None }
+    Fetched { title: clean_text(&title, 120), description: clean_text(&description, 240), image_url: clean_image_url(&absolute(&decode_entities(&image), base)), image: None, final_url: String::new() }
 }
 
 /// Valeur d'un attribut dans une balise (guillemets doubles ou simples).
@@ -204,6 +256,11 @@ pub fn capture(raw: &str, w: u32, h: u32) -> Result<Fetched, Error> {
         .arg("--disable-gpu")
         .arg("--hide-scrollbars")
         .arg("--no-first-run")
+        .arg("--no-default-browser-check")
+        .arg("--disable-extensions")
+        .arg("--disable-sync")
+        .arg("--disable-background-networking")
+        .arg("--mute-audio")
         .arg("--force-device-scale-factor=2")
         .arg(format!("--window-size={},{}", w.clamp(100, 1600), h.clamp(60, 1600)))
         .arg(format!("--user-data-dir={}", dir.join("profil").display()))
@@ -254,7 +311,27 @@ mod tests {
     }
 
     #[test]
+    fn hostile_pages_cannot_inject_code() {
+        let html = r#"<head><title>"><script>alert(1)</script>Bonjour</title>
+            <meta property="og:description" content="&lt;img src=x onerror=alert(1)&gt;Texte&#8238;cod">
+            <meta property="og:image" content="javascript:alert(1)"></head>"#;
+        let f = parse_meta(html, "https://example.com/");
+        assert!(!f.title.contains('<') && !f.title.contains("script>"), "{}", f.title);
+        assert!(f.title.ends_with("Bonjour"));
+        assert!(!f.description.contains('<') && !f.description.contains("onerror"), "{}", f.description);
+        assert!(f.image_url.is_empty(), "schéma refusé");
+        assert_eq!(clean_text("a\u{202E}b\u{0007}c", 10), "ab c");
+        // Échappé de toute façon à l'écriture.
+        assert_eq!(crate::html::esc("\"><b>"), "&quot;&gt;&lt;b&gt;");
+        let f = parse_meta(r#"<meta property="og:image" content="https://user:pw@evil.example/x.png">"#, "https://example.com/");
+        assert!(f.image_url.is_empty(), "identifiants dans l'adresse refusés");
+        let f = parse_meta(r#"<meta property="og:image" content="https://cdn.example.com/a&quot;onerror=x.png">"#, "https://example.com/");
+        assert!(f.image_url.is_empty(), "guillemet dans l'adresse refusé : {}", f.image_url);
+    }
+
+    #[test]
     fn only_web_addresses_are_fetched() {
+        assert!(page_url("https://user@example.com").is_none());
         assert_eq!(page_url("example.com").as_deref(), Some("https://example.com"));
         assert!(page_url("file:///c:/x").is_none());
         assert!(page_url("mailto:a@b.ch").is_none());
