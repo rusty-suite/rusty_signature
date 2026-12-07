@@ -22,6 +22,7 @@ mod layout;
 mod model;
 mod project;
 mod render;
+mod templates;
 mod ui;
 
 use rusty_core::{instance, journal, settings, update};

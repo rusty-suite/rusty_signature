@@ -3,7 +3,7 @@ name = "rusty_signature"
 version = "0.2.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
-description = "Rusty Signature : signatures e-mail en HTML compatible avec tous les clients (blocs, aperçu, installation)"
+description = "Rusty Signature: email signatures in simple HTML that work in every mail client (blocks, preview, install)"
 repository = "https://github.com/rusty-suite/rusty_signature"
 authors = ["rusty-suite"]
 

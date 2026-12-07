@@ -10,7 +10,7 @@
 //!
 //! Le même calcul sert à l'éditeur (largeur de chaque bloc) et au HTML (lignes, cellules).
 
-use crate::html::{self, BLOCK_GAP};
+use crate::html;
 use crate::model::{Block, BlockKind, Pos, Signature, Theme};
 
 /// Largeur minimale d'une cellule de texte (px).
@@ -94,7 +94,7 @@ pub fn text_height(kind: &BlockKind, w: u32, theme: &Theme) -> u32 {
         BlockKind::Legal { text, size } => lines(text, *size as u32) * line(*size as u32),
         BlockKind::Text { text, size, .. } => text.lines().map(|l| lines(l, *size as u32)).sum::<u32>().max(1) * line(*size as u32),
         BlockKind::Qr { size, .. } => (*size as u32).clamp(48, 600),
-        BlockKind::Web { height, .. } => (*height as u32).clamp(48, 400),
+        BlockKind::Web { height, mode, caption, .. } => (*height as u32).clamp(48, 400) + if *mode == crate::model::WebMode::Full && *caption { 22 } else { 0 },
         // Images : taille connue du bloc (la hauteur réelle d'un logo est fournie par
         // l'appelant de `free` quand l'image est chargée).
         BlockKind::Photo { size, .. } => (*size as u32).clamp(16, 400),
@@ -118,7 +118,7 @@ pub fn positions(sig: &Signature, theme: &Theme) -> Vec<(u64, Pos)> {
         match b.pos {
             Some(p) => out.push((b.id, p)),
             None => {
-                let y = if bottom == 0 { 0 } else { bottom + BLOCK_GAP };
+                let y = if bottom == 0 { 0 } else { bottom + sig.gap as u32 };
                 out.push((b.id, Pos { x: 0, y: y.min(u16::MAX as u32) as u16 }));
                 bottom = y + text_height(&b.kind, sig.width as u32, theme);
             }
@@ -218,7 +218,7 @@ pub fn free(sig: &Signature, theme: &Theme, mut image_height: impl FnMut(&Block,
 /// Position d'un nouveau bloc en disposition libre : sous le bloc le plus bas.
 pub fn below_all(sig: &Signature, theme: &Theme) -> Pos {
     let f = free(sig, theme, |_, _| None);
-    let bottom = f.rows.iter().map(|r| r.bottom).max().map(|b| b + BLOCK_GAP).unwrap_or(0);
+    let bottom = f.rows.iter().map(|r| r.bottom).max().map(|b| b + sig.gap as u32).unwrap_or(0);
     Pos::snapped(0.0, bottom as f32, sig.width)
 }
 
@@ -228,7 +228,7 @@ mod tests {
     use crate::model::{Kind, Layout, Project};
 
     fn free_sig() -> (Project, Signature) {
-        let mut p = Project::default();
+        let mut p = crate::model::test_project();
         let mut sig = p.signatures[0].clone();
         sig.layout = Layout::Free;
         // Photo à gauche, identité et coordonnées à droite, mention dessous.
@@ -251,14 +251,15 @@ mod tests {
         assert_eq!(first.columns[1].items.len(), 3);
         assert_eq!(first.columns[1].w, 560 - 104, "le texte va jusqu'au bord");
         assert!(f.overlaps.is_empty(), "{:?}", f.overlaps);
-        assert_eq!(f.rows.len(), 3);
+        // Trois lignes posées, puis la mention « Créée avec Rusty Suite » (sans position) dessous.
+        assert_eq!(f.rows.len(), 4);
     }
 
     #[test]
     fn overlapping_blocks_are_pushed_right_and_reported() {
-        let mut p = Project::default();
-        let a = p.new_block(Kind::Shape);
-        let b = p.new_block(Kind::Shape);
+        let mut p = crate::model::test_project();
+        let a = p.new_block(Kind::Shape, &crate::model::test_tr());
+        let b = p.new_block(Kind::Shape, &crate::model::test_tr());
         let mut sig = p.signatures[0].clone();
         sig.layout = Layout::Free;
         let (ida, idb) = (a.id, b.id);

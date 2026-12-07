@@ -5,7 +5,7 @@
 //! et le dit dans l'Aperçu. Simulations : mode sombre du client (couleurs sombres
 //! éclaircies), coins carrés d'Outlook classique, largeur mobile (colonnes empilées).
 
-use crate::html::{self, ImageCache, ASIDE_GAP, BLOCK_GAP};
+use crate::html::{self, ImageCache, ASIDE_GAP};
 use crate::images::Crop;
 use crate::model::{Block, BlockKind, Layout, Prefixes, Project, Rgb, SeparatorStyle, Shape, Signature};
 use egui::{Align2, Color32, FontFamily, FontId, Painter, Pos2, Rect, Stroke, StrokeKind, Vec2};
@@ -143,10 +143,48 @@ impl Ctx<'_> {
 /// Dessine la signature `sig` à partir de `origin` (coin haut gauche), à l'échelle `scale`.
 #[allow(clippy::too_many_arguments)]
 pub fn paint(ctx: &egui::Context, painter: &Painter, origin: Pos2, scale: f32, project: &Project, sig: &Signature, cache: &mut ImageCache, textures: &mut Textures, opts: Options) -> Painted {
+    // Marge et fond : le fond est posé sous le contenu, une fois sa taille connue.
+    let pad = sig.padding.min(crate::model::MAX_PADDING) as f32;
+    let bg_slot = painter.add(egui::Shape::Noop);
+    let inner_max = opts.max_width.map(|m| (m - 2.0 * pad).max(40.0));
+    let mut p = paint_content(ctx, painter, origin + Vec2::splat(pad * scale), scale, project, sig, cache, textures, Options { max_width: inner_max, ..opts });
+    p.size += Vec2::splat(2.0 * pad * scale);
+    let rect = Rect::from_min_size(origin, p.size);
+    match &sig.background {
+        crate::model::Background::None => {}
+        crate::model::Background::Color(c) => {
+            let col = if opts.dark { dark_adjust(*c) } else { c.color32() };
+            painter.set(bg_slot, egui::Shape::rect_filled(rect, 0.0, col));
+        }
+        crate::model::Background::Image { image, fallback } => {
+            let tex = image.asset.as_deref().and_then(|a| textures.get(ctx, project, cache, a, (rect.width() / scale).round().max(1.0) as u32, Crop::Fit, 100));
+            match tex {
+                // Image qui couvre le fond (coupée au cadre, comme `background-size:cover`).
+                Some((id, size)) => {
+                    let k = (rect.width() / (size.x * scale)).max(rect.height() / (size.y * scale));
+                    let (u, v) = ((rect.width() / (size.x * scale * k)).min(1.0), (rect.height() / (size.y * scale * k)).min(1.0));
+                    let uv = Rect::from_center_size(Pos2::new(0.5, 0.5), Vec2::new(u, v));
+                    painter.set(bg_slot, egui::Shape::image(id, rect, uv, Color32::WHITE));
+                }
+                None => painter.set(bg_slot, egui::Shape::rect_filled(rect, 0.0, fallback.color32())),
+            }
+        }
+    }
+    p
+}
+
+/// Couleur de fond vue dans un client en mode sombre (même règle que le texte).
+fn dark_adjust(c: Rgb) -> Color32 {
+    let (h, s, l) = hsl(c);
+    if l < 0.5 { c.color32() } else { from_hsl(h, s, 1.0 - l * 0.85) }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_content(ctx: &egui::Context, painter: &Painter, origin: Pos2, scale: f32, project: &Project, sig: &Signature, cache: &mut ImageCache, textures: &mut Textures, opts: Options) -> Painted {
     let width = (sig.width.min(crate::model::MAX_WIDTH) as f32).min(opts.max_width.unwrap_or(f32::MAX));
     let mut c = Ctx { ctx, painter, project, sig, cache, textures, scale, opts };
     let mut blocks = Vec::new();
-    let gap = BLOCK_GAP as f32 * scale;
+    let gap = sig.gap.min(crate::model::MAX_GAP) as f32 * scale;
     let mut y = origin.y;
     let (aside, right, bottom) = html::split(sig);
     let stacked = opts.max_width.is_some_and(|m| m < sig.width as f32);
@@ -363,7 +401,7 @@ fn block(c: &mut Ctx, b: &Block, pos: Pos2, w: f32) -> Rect {
             let r = c.text(pos + Vec2::new(dx, 0.0), body.trim(), style, wrap);
             Rect::from_min_max(pos, Pos2::new(pos.x + wrap, r.bottom()))
         }
-        BlockKind::Web { url, mode, width, height, image, title, description, .. } => {
+        BlockKind::Web { url, mode, width, height, image, title, description, caption, .. } => {
             let Some((iw, crop)) = html::image_geometry(&b.kind, w as u32) else { return empty };
             let h = (*height as f32).clamp(48.0, html::MAX_SHAPE_HEIGHT as f32);
             let tex = image.asset.as_deref().and_then(|a| c.textures.get(c.ctx, c.project, c.cache, a, iw, crop, st.opacity));
@@ -381,6 +419,17 @@ fn block(c: &mut Ctx, b: &Block, pos: Pos2, w: f32) -> Rect {
                 crate::model::WebMode::Image => {
                     paint_img(c, pos, Vec2::new(iw as f32, h));
                     Rect::from_min_size(pos, Vec2::new(iw as f32, h) * s)
+                }
+                crate::model::WebMode::Full => {
+                    paint_img(c, pos, Vec2::new(iw as f32, h));
+                    let mut r = Rect::from_min_size(pos, Vec2::new(iw as f32, h) * s);
+                    if *caption {
+                        let page = crate::web::page_url(url).unwrap_or_default();
+                        let host = page.split('/').nth(2).unwrap_or_default().to_string();
+                        let t = if title.trim().is_empty() { host.clone() } else { format!("{} · {}", title.trim(), host) };
+                        r = r.union(c.text(Pos2::new(pos.x, r.bottom() + 4.0 * s), &t, Style::new(12.0, muted), iw as f32 * s));
+                    }
+                    r
                 }
                 crate::model::WebMode::Card => {
                     let cw = (*width as f32).clamp(160.0, w.max(160.0));
