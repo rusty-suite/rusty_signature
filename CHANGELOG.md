@@ -9,6 +9,9 @@ et le projet respecte le [Versionnage sémantique](https://semver.org/lang/fr/) 
 ## [Non publié]
 
 ### Ajouté
+- **Installer dans Outlook classique** (Windows) : la signature est écrite dans le dossier des signatures d'Outlook (`.htm`, `.rtf`, `.txt` et dossier d'images), après vérification qu'Outlook est fermé ; destination masquée sous Linux.
+
+### Ajouté
 - **Modèles de signature** : Classique, Minimal, Entreprise, Carte de visite, Moderne, Promotion — bouton « + » des onglets et Bibliothèque (aperçu, « Créer cette signature ») ; chacun se termine par la mention discrète « Créée avec Rusty Suite » (lien vers rusty-suite.com), que l'on peut retirer comme tout élément.
 - **Marges** : autour de la signature et entre les éléments, réglables, et « Retirer les marges ».
 - **Fond de la signature** : transparent (celui du message), couleur, ou image avec couleur de repli (Outlook classique) ; le vérificateur le signale.
