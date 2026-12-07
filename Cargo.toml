@@ -1,6 +1,6 @@
 [package]
 name = "rusty_signature"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
 description = "Rusty Signature: email signatures in simple HTML that work in every mail client (blocks, preview, install)"

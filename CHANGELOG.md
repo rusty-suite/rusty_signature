@@ -8,6 +8,8 @@ et le projet respecte le [Versionnage sémantique](https://semver.org/lang/fr/) 
 
 ## [Non publié]
 
+## [0.3.0] - 2026-12-07
+
 ### Ajouté
 - **Modèles de signature** : Classique, Minimal, Entreprise, Carte de visite, Moderne, Promotion — bouton « + » des onglets et Bibliothèque (aperçu, « Créer cette signature ») ; chacun se termine par la mention discrète « Créée avec Rusty Suite » (lien vers rusty-suite.com), que l'on peut retirer comme tout élément.
 - **Marges** : autour de la signature et entre les éléments, réglables, et « Retirer les marges ».
