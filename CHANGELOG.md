@@ -8,6 +8,9 @@ et le projet respecte le [Versionnage sémantique](https://semver.org/lang/fr/) 
 
 ## [Non publié]
 
+### Corrigé
+- Page web : « Page illisible — fichier introuvable (os error 2) » quand deux captures se suivaient de près (adresse saisie puis rendu changé) : chaque capture a maintenant son propre dossier temporaire ; message clair si le navigateur ne produit pas d'image.
+
 ## [0.4.0] - 2026-12-07
 
 ### Ajouté
