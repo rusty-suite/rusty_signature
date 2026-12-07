@@ -8,6 +8,8 @@ et le projet respecte le [Versionnage sémantique](https://semver.org/lang/fr/) 
 
 ## [Non publié]
 
+## [0.2.0] - 2026-12-07
+
 ### Ajouté
 - Édition directe sur la feuille : glisser un élément le place librement (disposition « Libre ») sur une grille de 8 px visible pendant le geste ; poignées aux coins pour redimensionner ; position et taille affichées près du pointeur. Dans le message, les positions deviennent des lignes et colonnes de tableau (aucun positionnement absolu, ignoré par les clients) ; les éléments superposés sont signalés.
 - Déposer une image sur un objet (logo, photo, bannière, forme, page web) l'y place, redimensionnée et recadrée à son cadre ; sur un autre élément ou à un endroit libre, un logo est créé.
