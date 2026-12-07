@@ -8,6 +8,11 @@ et le projet respecte le [Versionnage sémantique](https://semver.org/lang/fr/) 
 
 ## [Non publié]
 
+## [0.4.0] - 2026-12-07
+
+### Ajouté
+- **Installer dans Outlook classique** (Windows) : la signature est écrite dans le dossier des signatures d'Outlook (`.htm`, `.rtf`, `.txt` et dossier d'images), après vérification qu'Outlook est fermé ; destination masquée sous Linux.
+
 ## [0.3.0] - 2026-12-07
 
 ### Ajouté

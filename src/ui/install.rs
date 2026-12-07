@@ -18,7 +18,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         panes::side_column(ui, "inst_dest", Side::Left, Width::Fixed(208.0), tk::BG_PANEL, |ui| {
             pe::panel_title(ui, &lang.t("install.destination"));
             ui.add_space(tk::SPACE_1);
-            for d in Destination::ALL {
+            for d in Destination::available() {
                 if nav_row(ui, &lang.t(d.key()), app.destination == d).clicked() {
                     app.destination = d;
                 }
@@ -122,6 +122,19 @@ fn perform(app: &mut App, d: Destination, mode: html::ImageMode) {
             let Some(path) = rfd::FileDialog::new().set_file_name("signature.html").add_filter("HTML", &["html", "htm"]).save_file() else { return };
             let r = install::save_file(&path, &sig.name, &out).map_err(|e| e.to_string());
             super::done(app, r, "install.saved", path.display().to_string());
+        }
+        Action::InstallOutlook => {
+            // Outlook ouvert : il ne relirait pas la signature et pourrait l'écraser.
+            if install::outlook_running() {
+                app.toasts.push(Tone::Warning, app.lang.t("install.close_outlook"), app.lang.t("install.close_outlook_text"));
+                return;
+            }
+            let Some(dir) = install::outlook_dir() else {
+                app.toasts.push(Tone::Error, app.lang.t("common.failed"), app.lang.t("install.outlook_no_dir"));
+                return;
+            };
+            let r = install::install_outlook(&dir, &sig.name, &out).map(|_| ()).map_err(|e| e.to_string());
+            super::done(app, r, "install.outlook_done", app.lang.tf("install.outlook_done_detail", &[("name", &install::outlook_name(&sig.name))]));
         }
         Action::ExportFolder => {
             let Some(dir) = rfd::FileDialog::new().pick_folder() else { return };
