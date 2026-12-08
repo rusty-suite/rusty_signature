@@ -8,6 +8,18 @@ et le projet respecte le [Versionnage sémantique](https://semver.org/lang/fr/) 
 
 ## [Non publié]
 
+## [0.5.0] - 2026-12-07
+
+### Modifié
+- Page web, rendu « Capture du site » (anciennement « Complète ») : le site est chargé à la largeur du cadre puis capturé ; l'image reproduit la page et remplit toute la case (coins compris). L'image d'aperçu du site reste celle du rendu Carte.
+- Kit Rusty Suite v0.19.0.
+
+### Ajouté
+- Pastille « ? » à côté de « Instantané de la page » : explique que la signature contient une capture, comment la reprendre pour les prochains messages (« Actualiser ») et comment faire suivre le site même aux messages déjà envoyés (URL de capture publiée par le site + mise à jour automatique).
+
+### Corrigé
+- Page web : « Page illisible — fichier introuvable (os error 2) » quand deux captures se suivaient de près (adresse saisie puis rendu changé) : chaque capture a maintenant son propre dossier temporaire ; message clair si le navigateur ne produit pas d'image.
+
 ## [0.4.0] - 2026-12-07
 
 ### Ajouté
