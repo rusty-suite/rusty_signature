@@ -30,6 +30,8 @@ base64 = "0.22"
 qrcode = { version = "0.14", default-features = false }
 # Bloc « Page web » : lecture de la page (titre, description, image d'aperçu).
 ureq = "2"
+# Code HTML collé : nettoyage par liste blanche (bloc « Code HTML »).
+ammonia = "4"
 # Copie de la signature en texte riche (HTML + texte brut) dans le presse-papiers.
 arboard = "3"
 # « Ouvrir dans le navigateur » : rendu réel du HTML produit.

@@ -558,6 +558,8 @@ fn block(c: &mut Ctx, b: &Block, column: u32) -> String {
                 }
             }
         }
+        // Code HTML : nettoyé (liste blanche) puis compacté, à chaque génération.
+        BlockKind::Html { code } => crate::code::compact(&crate::code::sanitize(code)),
         BlockKind::Legal { text: legal, size } => {
             if legal.trim().is_empty() {
                 return String::new();
@@ -641,6 +643,12 @@ pub fn plain_text(sig: &Signature) -> String {
             BlockKind::Legal { text, .. } if !text.trim().is_empty() => lines.push(text.trim().to_string()),
             BlockKind::Text { text, link, .. } if !text.trim().is_empty() => lines.push(if link.trim().is_empty() { text.trim().to_string() } else { format!("{} : {}", text.trim(), link.trim()) }),
             BlockKind::Qr { content, .. } if !content.trim().is_empty() => lines.push(content.trim().to_string()),
+            BlockKind::Html { code } => {
+                let t = crate::code::visible_text(&crate::code::sanitize(code));
+                if !t.is_empty() {
+                    lines.push(t);
+                }
+            }
             BlockKind::Web { url, title, .. } if !url.trim().is_empty() => lines.push(if title.trim().is_empty() { url.trim().to_string() } else { format!("{} : {}", title.trim(), url.trim()) }),
             _ => {}
         }
@@ -808,6 +816,18 @@ mod tests {
         assert!(out.files.iter().any(|(n, _)| *n == format!("images/qr-{qid}.png")));
         assert!(out.html.contains("href=\"tel:+41211234567\""));
         assert!(out.text.contains("tel:+41211234567"));
+    }
+
+    #[test]
+    fn html_blocks_are_sanitized_at_output() {
+        let mut p = project();
+        let mut b = p.new_block(Kind::Html, &crate::model::test_tr());
+        b.kind = BlockKind::Html { code: "<p onclick=\"x()\">Salut <b>toi</b></p>\n<script>alert(1)</script>".into() };
+        p.signatures[0].blocks.push(b);
+        let out = build(&p, &p.signatures[0], ImageMode::Linked, &mut ImageCache::default());
+        assert!(out.html.contains("<p>Salut <b>toi</b></p>"), "{}", out.html);
+        assert!(!out.html.contains("onclick") && !out.html.contains("script"));
+        assert!(out.text.contains("Salut toi"));
     }
 
     #[test]

@@ -8,6 +8,13 @@ et le projet respecte le [Versionnage sémantique](https://semver.org/lang/fr/) 
 
 ## [Non publié]
 
+### Ajouté
+- **Code HTML** (bouton `</>` de la rangée d'outils) : le code de la signature bien structuré (une balise par ligne, indenté) ou compact, à copier ; les images intégrées sont raccourcies à l'affichage, le code copié reste complet.
+- **Coller du code HTML** : une signature faite ailleurs ou un morceau de code, « Mettre en forme » pour le ranger, « Ajouter à la signature » pour en faire un bloc **Code HTML** (modifiable, avec « Mettre en forme »).
+
+### Sécurité
+- Tout code collé passe par une liste blanche (crate `ammonia`) à l'entrée et à la génération du message : scripts, styles globaux, cadres, formulaires, SVG, attributs `on…`, adresses autres que http(s) / mailto / tel et styles dangereux (`url(`, `expression`, `position`…) sont retirés ; un avertissement le signale.
+
 ## [0.5.0] - 2026-12-07
 
 ### Modifié
