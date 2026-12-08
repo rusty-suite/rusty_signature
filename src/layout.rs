@@ -94,6 +94,7 @@ pub fn text_height(kind: &BlockKind, w: u32, theme: &Theme) -> u32 {
         BlockKind::Legal { text, size } => lines(text, *size as u32) * line(*size as u32),
         BlockKind::Text { text, size, .. } => text.lines().map(|l| lines(l, *size as u32)).sum::<u32>().max(1) * line(*size as u32),
         BlockKind::Qr { size, .. } => (*size as u32).clamp(48, 600),
+        BlockKind::Html { code } => crate::code::visible_text(code).lines().map(|l| lines(l, size)).sum::<u32>().max(1) * line(size),
         BlockKind::Web { height, mode, caption, .. } => (*height as u32).clamp(48, 400) + if *mode == crate::model::WebMode::Full && *caption { 22 } else { 0 },
         // Images : taille connue du bloc (la hauteur réelle d'un logo est fournie par
         // l'appelant de `free` quand l'image est chargée).

@@ -12,6 +12,7 @@
 mod app;
 mod checks;
 mod clients;
+mod code;
 mod html;
 mod images;
 mod install;
