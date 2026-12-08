@@ -432,6 +432,9 @@ pub enum BlockKind {
         #[serde(default = "yes")]
         caption: bool,
     },
+    /// Code HTML collé ou écrit à la main ; nettoyé par liste blanche (`code::sanitize`) à
+    /// l'entrée et à la génération du message.
+    Html { code: String },
 }
 
 /// Rendu d'un bloc Page web.
@@ -462,11 +465,12 @@ pub enum Kind {
     Text,
     Qr,
     Web,
+    Html,
 }
 
 impl Kind {
     /// Ordre de la palette d'insertion (fiche 01).
-    pub const ALL: [Kind; 13] = [Kind::Identity, Kind::Contact, Kind::Text, Kind::Logo, Kind::Photo, Kind::Social, Kind::Separator, Kind::Banner, Kind::Button, Kind::Legal, Kind::Shape, Kind::Qr, Kind::Web];
+    pub const ALL: [Kind; 14] = [Kind::Identity, Kind::Contact, Kind::Text, Kind::Logo, Kind::Photo, Kind::Social, Kind::Separator, Kind::Banner, Kind::Button, Kind::Legal, Kind::Shape, Kind::Qr, Kind::Web, Kind::Html];
 
     /// Clé du nom complet (plan, titre du panneau).
     pub fn key(self) -> &'static str {
@@ -484,6 +488,7 @@ impl Kind {
             Kind::Text => "blocks.text",
             Kind::Qr => "blocks.qr",
             Kind::Web => "blocks.web",
+            Kind::Html => "blocks.html",
         }
     }
 
@@ -512,6 +517,7 @@ impl Kind {
             Kind::Text => ph::TEXT_T,
             Kind::Qr => ph::QR_CODE,
             Kind::Web => ph::GLOBE_SIMPLE,
+            Kind::Html => ph::CODE,
         }
     }
 
@@ -539,6 +545,7 @@ impl Kind {
             Kind::Button => BlockKind::Button { text: t("sample.button"), link: "https://www.example.com".into() },
             Kind::Legal => BlockKind::Legal { text: t("sample.legal"), size: 10 },
             Kind::Text => BlockKind::Text { text: t("sample.text"), size: 13, bold: false, align: Align::Left, link: String::new() },
+            Kind::Html => BlockKind::Html { code: format!("<p>{}</p>", crate::html::esc(&t("sample.html"))) },
             Kind::Web => BlockKind::Web { url: "https://www.example.com".into(), mode: WebMode::Card, width: 360, height: 96, live: false, image: ImageRef::default(), title: String::new(), description: String::new(), caption: false },
             Kind::Qr => BlockKind::Qr { content: "https://www.example.com".into(), size: 80, url: String::new() },
             Kind::Shape => BlockKind::Shape { shape: Shape::Rounded, width: 120, height: 60, fill: Rgb(0xC2, 0x5A, 0x1C), image: ImageRef::default(), link: String::new() },
@@ -562,6 +569,7 @@ impl BlockKind {
             BlockKind::Text { .. } => Kind::Text,
             BlockKind::Qr { .. } => Kind::Qr,
             BlockKind::Web { .. } => Kind::Web,
+            BlockKind::Html { .. } => Kind::Html,
         }
     }
 

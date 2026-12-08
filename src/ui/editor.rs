@@ -26,7 +26,11 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         panes::top_strip(ui, "sig_tools", tk::TOOLS_ROW, tk::BG_WINDOW, |ui| tools(app, ui));
         panes::side_column(ui, "sig_outline", Side::Left, Width::Resizable { default: tk::OUTLINE_WIDTH, min: 160.0, max: 280.0 }, tk::BG_WINDOW, |ui| outline(app, ui));
         panes::side_column(ui, "sig_props", Side::Right, Width::Fixed(tk::PROPS_WIDTH), tk::BG_WINDOW, |ui| properties(app, ui));
-        panes::center_area(ui, tk::BG_PANEL, 0.0, |ui| sheet(app, ui));
+        if app.code_view {
+            panes::center_area(ui, tk::BG_PANEL, tk::SPACE_6, |ui| code_panel(app, ui));
+        } else {
+            panes::center_area(ui, tk::BG_PANEL, 0.0, |ui| sheet(app, ui));
+        }
     });
     // Fichier image déposé : sur l'objet visé (voir `handle_drop`).
     let dropped: Vec<std::path::PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
@@ -290,6 +294,11 @@ fn tools(app: &mut App, ui: &mut egui::Ui) {
         }
     });
     panes::group_separator(ui);
+    // Vue du code HTML (voir, copier, coller du code).
+    if pe::toggle_icon(ui, app.code_view, ph::CODE, &lang.t("code.toggle")).clicked() {
+        app.code_view = !app.code_view;
+    }
+    panes::group_separator(ui);
     let texts = ZoomTexts { zoom_in: &lang.t("common.zoom_in"), zoom_out: &lang.t("common.zoom_out"), fit_width: &lang.t("common.zoom_reset") };
     // Ici « ajuster » remet la taille réelle (100 %) : la signature est plus étroite que la zone.
     pe::zoom_controls(ui, &mut app.zoom, 1.0, 1.0, &texts);
@@ -458,6 +467,66 @@ fn sheet(app: &mut App, ui: &mut egui::Ui) {
             ui.add(egui::Label::new(Text::Caption.rich(lang.t("editor.sheet_hint")).color(tk::TEXT_MUTED)).wrap());
         });
         ui.add_space(tk::SPACE_6);
+    });
+}
+
+/// Vue du code : le HTML de la signature (lisible ou compact, à copier) et une zone pour
+/// coller du code, le mettre en forme et l'ajouter comme bloc « Code HTML ».
+fn code_panel(app: &mut App, ui: &mut egui::Ui) {
+    let lang = app.lang.clone();
+    let Some(sig) = app.current().cloned() else { return };
+    // Même HTML que « Copier » (images en ligne, sinon intégrées).
+    let out = crate::html::build(&app.project, &sig, crate::html::ImageMode::Linked, &mut app.cache);
+    let full = if app.code_compact { out.html.clone() } else { crate::code::pretty(&out.html) };
+    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        ui.set_max_width(ui.available_width().min(900.0));
+        ui.label(Text::Heading.rich(lang.t("code.title")).color(tk::TEXT_PRIMARY));
+        ui.add_space(tk::SPACE_2);
+        ui.horizontal(|ui| {
+            if ui_kit::button_icon(ui, ph::COPY, &lang.t("code.copy"), ButtonKind::Primary).clicked() {
+                ui.ctx().copy_text(full.clone());
+                app.toasts.push(Tone::Success, lang.t("code.copied"), String::new());
+            }
+            ui.add_space(tk::SPACE_3);
+            // Interrupteur « Compact » : éteint, le code est lisible (indenté).
+            let label = lang.t("code.compact");
+            let mut compact = app.code_compact;
+            ui_kit::slider2(ui, &mut compact, &label);
+            app.code_compact = compact;
+        });
+        ui.label(Text::Caption.rich(lang.tf("code.size", &[("count", &format!("{:.1}", crate::checks::html_size(&out.html) as f32 / 1000.0))])).color(tk::TEXT_MUTED));
+        ui.add_space(tk::SPACE_2);
+        // Lecture seule, sélectionnable ; images intégrées raccourcies à l'affichage.
+        let mut shown = crate::code::shorten_data_uris(&full);
+        ui.add(egui::TextEdit::multiline(&mut shown).code_editor().interactive(true).desired_rows(14).desired_width(f32::INFINITY));
+
+        ui.add_space(tk::SPACE_6);
+        ui.separator();
+        ui.label(Text::Heading.rich(lang.t("code.paste_title")).color(tk::TEXT_PRIMARY));
+        ui.add(egui::Label::new(Text::Caption.rich(lang.t("code.paste_help")).color(tk::TEXT_SECONDARY)).wrap());
+        ui.add_space(tk::SPACE_2);
+        ui.add(egui::TextEdit::multiline(&mut app.paste_code).code_editor().desired_rows(10).desired_width(f32::INFINITY).hint_text("<table>…</table>"));
+        if crate::code::has_removed_parts(&app.paste_code) {
+            ui.label(Text::Caption.rich(lang.t("code.removed")).color(tk::WARNING));
+        }
+        ui.horizontal(|ui| {
+            ui.add_enabled_ui(!app.paste_code.trim().is_empty(), |ui| {
+                if ui_kit::button_icon(ui, ph::TEXT_INDENT, &lang.t("code.format"), ButtonKind::Secondary).clicked() {
+                    app.paste_code = crate::code::pretty(&crate::code::sanitize(&app.paste_code));
+                }
+                if ui_kit::button_icon(ui, ph::PLUS, &lang.t("code.add"), ButtonKind::Primary).clicked() {
+                    let code = crate::code::pretty(&crate::code::sanitize(&app.paste_code));
+                    let mut block = app.project.new_block(Kind::Html, &|k| lang.t(k));
+                    block.kind = BlockKind::Html { code };
+                    if let Some(s) = app.current().filter(|s| s.layout == Layout::Free) {
+                        block.pos = Some(crate::layout::below_all(s, &app.project.theme));
+                    }
+                    insert_block(app, block);
+                    app.paste_code.clear();
+                    app.code_view = false;
+                }
+            });
+        });
     });
 }
 
@@ -970,6 +1039,19 @@ fn block_properties(app: &mut App, ui: &mut egui::Ui, i: usize) {
                 field(ui, &t("fields.web_title"), title, false);
                 super::area(ui, &t("fields.web_description"), description);
             }
+        }
+        BlockKind::Html { code } => {
+            ui.label(Text::Label.rich(t("code.block_code")).color(tk::TEXT_SECONDARY));
+            ui.add(egui::TextEdit::multiline(code).code_editor().desired_rows(12).desired_width(ui.available_width() - 8.0));
+            ui.horizontal(|ui| {
+                if ui_kit::button_icon(ui, ph::TEXT_INDENT, &t("code.format"), ButtonKind::Secondary).clicked() {
+                    *code = crate::code::pretty(&crate::code::sanitize(code));
+                }
+            });
+            if crate::code::has_removed_parts(code) {
+                ui.label(Text::Caption.rich(t("code.removed")).color(tk::WARNING));
+            }
+            ui.label(Text::Caption.rich(t("code.block_help")).color(tk::TEXT_MUTED));
         }
         BlockKind::Legal { text, size } => {
             super::area(ui, &t("fields.legal_text"), text);

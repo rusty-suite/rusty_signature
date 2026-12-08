@@ -143,6 +143,10 @@ pub struct App {
     /// Adresse de page en cours de saisie (bloc, moment de la dernière frappe) : lue toute
     /// seule une fois la saisie finie.
     pub web_typing: Option<(u64, f64)>,
+    /// Vue du code HTML à la place de la feuille ; code compact (sinon lisible) ; code collé.
+    pub code_view: bool,
+    pub code_compact: bool,
+    pub paste_code: String,
     /// Dernier dessin de la feuille : zone de chaque bloc, origine et échelle.
     pub last_painted: (Vec<(u64, egui::Rect)>, egui::Pos2, f32),
 }
@@ -204,6 +208,9 @@ impl App {
             web_jobs: Vec::new(),
             web_typing: None,
             last_painted: (Vec::new(), egui::Pos2::ZERO, 1.0),
+            code_view: false,
+            code_compact: false,
+            paste_code: String::new(),
         };
         // Projet passé en argument (« Ouvrir avec »), sinon le dernier.
         let from_args = args.iter().map(PathBuf::from).find(|p| p.join("projet.toml").is_file());
@@ -769,6 +776,7 @@ impl eframe::App for App {
         self.zones.end_frame(ctx);
     }
 }
+
 
 
 

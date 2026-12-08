@@ -448,6 +448,17 @@ fn block(c: &mut Ctx, b: &Block, pos: Pos2, w: f32) -> Rect {
                 }
             }
         }
+        // Code HTML : aperçu approximatif (texte visible dans un cadre discret) ; le rendu
+        // réel est dans l'Aperçu « Ouvrir dans le navigateur ».
+        BlockKind::Html { code } => {
+            let visible = crate::code::visible_text(&crate::code::sanitize(code));
+            let label = if visible.is_empty() { "</>".to_string() } else { visible };
+            let r = c.text(pos + Vec2::new(6.0, 4.0) * s, &label, Style::new(base, text), wrap - 12.0 * s);
+            let frame = Rect::from_min_max(pos, Pos2::new(pos.x + wrap, r.bottom() + 4.0 * s));
+            c.painter.rect_stroke(frame, 3.0 * s, Stroke::new(1.0, muted.gamma_multiply(0.6)), StrokeKind::Inside);
+            c.painter.text(Pos2::new(frame.right() - 4.0 * s, frame.top() + 2.0 * s), Align2::RIGHT_TOP, rusty_ui::icons::phosphor::CODE, rusty_ui::icons::font(11.0 * s), muted);
+            frame
+        }
         BlockKind::Qr { content, size, .. } => {
             let w = (*size as u32).clamp(48, (w as u32).max(48));
             match c.textures.get_qr(c.ctx, c.cache, content.trim(), w, st.primary(theme.text)) {

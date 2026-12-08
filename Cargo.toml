@@ -1,6 +1,6 @@
 [package]
 name = "rusty_signature"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
 description = "Rusty Signature: email signatures in simple HTML that work in every mail client (blocks, preview, install)"
@@ -30,6 +30,8 @@ base64 = "0.22"
 qrcode = { version = "0.14", default-features = false }
 # Bloc « Page web » : lecture de la page (titre, description, image d'aperçu).
 ureq = "2"
+# Code HTML collé : nettoyage par liste blanche (bloc « Code HTML »).
+ammonia = "4"
 # Copie de la signature en texte riche (HTML + texte brut) dans le presse-papiers.
 arboard = "3"
 # « Ouvrir dans le navigateur » : rendu réel du HTML produit.
