@@ -172,16 +172,8 @@ pub fn outlook_dir() -> Option<std::path::PathBuf> {
 /// Outlook classique est ouvert (il relit ses signatures au démarrage seulement, et peut
 /// réécrire les fichiers en se fermant).
 pub fn outlook_running() -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        // Sans fenêtre de console.
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        if let Ok(out) = std::process::Command::new("tasklist").args(["/FI", "IMAGENAME eq OUTLOOK.EXE", "/NH"]).creation_flags(CREATE_NO_WINDOW).output() {
-            return String::from_utf8_lossy(&out.stdout).to_ascii_uppercase().contains("OUTLOOK.EXE");
-        }
-    }
-    false
+    // API native via le kit : lancer `tasklist` faisait réagir les antivirus.
+    cfg!(windows) && rusty_core::process::is_running("OUTLOOK.EXE")
 }
 
 /// Écrit la signature pour Outlook classique dans `dir` : `<nom>.htm` (images dans
