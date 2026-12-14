@@ -8,6 +8,12 @@ et le projet respecte le [Versionnage sémantique](https://semver.org/lang/fr/) 
 
 ## [Non publié]
 
+## [0.6.1] - 2026-12-14
+
+### Modifié
+- Outlook ouvert : détecté par l'API de Windows (kit) au lieu de lancer `tasklist`, qui faisait réagir les antivirus.
+- Kit Rusty Suite v0.26.0.
+
 ## [0.6.0] - 2026-12-08
 
 ### Ajouté
