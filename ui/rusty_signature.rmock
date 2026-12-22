@@ -1,0 +1,775 @@
+format: 1
+name: "Rusty Signature"
+description: "Email signatures in HTML that works in every mail client: blocks, preview, install"
+style:
+  name: "Rusty Suite"
+  colors:
+    window: "#0b1120"
+    panel: "#111827"
+    raised: "#1a2333"
+    border: "#263042"
+    text: "#f1f5f9"
+    text_muted: "#7f8ba0"
+    primary: "#f97316"
+    on_primary: "#ffffff"
+    accent: "#14b8a6"
+    success: "#22c55e"
+    warning: "#eab308"
+    danger: "#ef4444"
+  radius: 6.0
+  font_size: 14.0
+groups:
+  - name: "Screens"
+    color: "#60a5fa"
+  - name: "Dialogs"
+    color: "#fbbf24"
+pages:
+  - id: "library"
+    title: "Library"
+    width: 1200.0
+    height: 720.0
+    notes: "From src/ui/library.rs (show): 6 components in code order; panels placed where the code puts them. Sizes are approximate."
+    group: "Screens"
+    elements:
+      - id: "header"
+        kind: "header"
+        x: 0.0
+        y: 0.0
+        w: 1200.0
+        h: 56.0
+        text: "Rusty Signature"
+      - id: "menu"
+        kind: "sidebar"
+        x: 0.0
+        y: 56.0
+        w: 220.0
+        h: 638.0
+        items:
+          - "Library"
+          - "Signature"
+          - "Preview"
+          - "Install"
+      - id: "toolbar"
+        kind: "toolbar"
+        x: 220.0
+        y: 56.0
+        w: 980.0
+        h: 44.0
+        text: "Library"
+      - id: "status"
+        kind: "status_bar"
+        x: 0.0
+        y: 694.0
+        w: 1200.0
+        h: 26.0
+        text: "Ready"
+      - id: "quick_access"
+        kind: "heading"
+        x: 232.0
+        y: 112.0
+        w: 236.0
+        h: 28.0
+        text: "Quick access"
+      - id: "current"
+        kind: "heading"
+        x: 232.0
+        y: 146.0
+        w: 236.0
+        h: 28.0
+        text: "Project"
+      - id: "create"
+        kind: "button"
+        x: 912.0
+        y: 112.0
+        w: 186.0
+        h: 32.0
+        text: "Create this signature"
+        variant: "primary"
+      - id: "insert_help"
+        kind: "text"
+        x: 912.0
+        y: 152.0
+        w: 276.0
+        h: 51.0
+        text: "The block is added after the selected block of the open signature. Double-click in the list: same effect."
+        variant: "caption"
+      - id: "insert_in_signature"
+        kind: "button"
+        x: 912.0
+        y: 209.0
+        w: 216.0
+        h: 32.0
+        text: "Insert into the signature"
+        variant: "primary"
+      - id: "table"
+        kind: "table"
+        x: 504.0
+        y: 112.0
+        w: 372.0
+        h: 150.0
+        items:
+          - "Name"
+          - "Value"
+  - id: "signature"
+    title: "Signature"
+    width: 1200.0
+    height: 1774.0
+    notes: "From src/ui/editor.rs (show): 78 components in code order; panels placed where the code puts them. Sizes are approximate."
+    group: "Screens"
+    elements:
+      - id: "header"
+        kind: "header"
+        x: 0.0
+        y: 0.0
+        w: 1200.0
+        h: 56.0
+        text: "Rusty Signature"
+      - id: "menu"
+        kind: "sidebar"
+        x: 0.0
+        y: 56.0
+        w: 220.0
+        h: 1692.0
+        items:
+          - "Library"
+          - "Signature"
+          - "Preview"
+          - "Install"
+        value: 1.0
+      - id: "toolbar"
+        kind: "toolbar"
+        x: 220.0
+        y: 56.0
+        w: 980.0
+        h: 44.0
+        text: "Signature"
+      - id: "status"
+        kind: "status_bar"
+        x: 0.0
+        y: 1748.0
+        w: 1200.0
+        h: 26.0
+        text: "Ready"
+      - id: "outline"
+        kind: "heading"
+        x: 232.0
+        y: 112.0
+        w: 236.0
+        h: 28.0
+        text: "Outline"
+      - id: "empty"
+        kind: "text"
+        x: 232.0
+        y: 146.0
+        w: 236.0
+        h: 34.0
+        text: "No block: insert one from the palette on the right."
+        variant: "caption"
+      - id: "keys_outline"
+        kind: "text"
+        x: 232.0
+        y: 186.0
+        w: 236.0
+        h: 17.0
+        text: "↑ ↓ select\nAlt + ↑ ↓ move"
+        variant: "caption"
+      - id: "clickable_links"
+        kind: "toggle"
+        x: 912.0
+        y: 112.0
+        w: 276.0
+        h: 28.0
+        text: "Clickable links"
+      - id: "image_remove"
+        kind: "icon_button"
+        x: 912.0
+        y: 146.0
+        w: 32.0
+        h: 32.0
+        action: "Remove image"
+      - id: "image_drop"
+        kind: "text"
+        x: 912.0
+        y: 186.0
+        w: 276.0
+        h: 17.0
+        text: "Or drop a PNG or JPEG file on the window."
+        variant: "caption"
+      - id: "image_url_help"
+        kind: "text"
+        x: 912.0
+        y: 209.0
+        w: 276.0
+        h: 51.0
+        text: "Hosted copy of the image: needed for Gmail and webmail, which block embedded images."
+        variant: "caption"
+      - id: "display_width"
+        kind: "toggle"
+        x: 912.0
+        y: 266.0
+        w: 276.0
+        h: 28.0
+        text: "Displayed width"
+      - id: "size"
+        kind: "toggle"
+        x: 912.0
+        y: 300.0
+        w: 276.0
+        h: 28.0
+        text: "Size"
+      - id: "photo_help"
+        kind: "text"
+        x: 912.0
+        y: 334.0
+        w: 276.0
+        h: 51.0
+        text: "The photo is cut to its shape before sending: it stays round even in classic Outlook."
+        variant: "caption"
+      - id: "select"
+        kind: "select"
+        x: 912.0
+        y: 391.0
+        w: 240.0
+        h: 32.0
+        items:
+          - "…"
+      - id: "delete"
+        kind: "icon_button"
+        x: 912.0
+        y: 431.0
+        w: 32.0
+        h: 32.0
+        action: "Delete"
+      - id: "text_field"
+        kind: "text_field"
+        x: 912.0
+        y: 471.0
+        w: 276.0
+        h: 32.0
+      - id: "add_network"
+        kind: "button"
+        x: 912.0
+        y: 511.0
+        w: 126.0
+        h: 32.0
+        text: "Add a network"
+        variant: "secondary"
+      - id: "size_2"
+        kind: "toggle"
+        x: 912.0
+        y: 551.0
+        w: 276.0
+        h: 28.0
+        text: "Size"
+      - id: "thickness"
+        kind: "toggle"
+        x: 912.0
+        y: 585.0
+        w: 276.0
+        h: 28.0
+        text: "Thickness"
+      - id: "button_help"
+        kind: "text"
+        x: 912.0
+        y: 619.0
+        w: 276.0
+        h: 34.0
+        text: "Rounded corners everywhere, square in classic Outlook."
+        variant: "caption"
+      - id: "display_width_2"
+        kind: "toggle"
+        x: 912.0
+        y: 659.0
+        w: 276.0
+        h: 28.0
+        text: "Displayed width"
+      - id: "height"
+        kind: "toggle"
+        x: 912.0
+        y: 693.0
+        w: 276.0
+        h: 28.0
+        text: "Height"
+      - id: "shape_image_help"
+        kind: "text"
+        x: 912.0
+        y: 727.0
+        w: 276.0
+        h: 34.0
+        text: "An image dropped on the shape fills it, cropped and cut to its shape."
+        variant: "caption"
+      - id: "size_3"
+        kind: "toggle"
+        x: 912.0
+        y: 767.0
+        w: 276.0
+        h: 28.0
+        text: "Size"
+      - id: "bold"
+        kind: "toggle"
+        x: 912.0
+        y: 801.0
+        w: 276.0
+        h: 28.0
+        text: "Bold"
+      - id: "qr_help"
+        kind: "text"
+        x: 912.0
+        y: 835.0
+        w: 276.0
+        h: 34.0
+        text: "Code generated on this computer, without any online service."
+        variant: "caption"
+      - id: "size_4"
+        kind: "toggle"
+        x: 912.0
+        y: 875.0
+        w: 276.0
+        h: 28.0
+        text: "Size"
+      - id: "image_url_help_2"
+        kind: "text"
+        x: 912.0
+        y: 909.0
+        w: 276.0
+        h: 51.0
+        text: "Hosted copy of the image: needed for Gmail and webmail, which block embedded images."
+        variant: "caption"
+      - id: "web_url_refused"
+        kind: "text"
+        x: 912.0
+        y: 966.0
+        w: 276.0
+        h: 34.0
+        text: "Address refused: only http:// or https://, without credentials."
+        variant: "caption"
+      - id: "web_snapshot"
+        kind: "text"
+        x: 912.0
+        y: 1006.0
+        w: 276.0
+        h: 17.0
+        text: "Page snapshot"
+        variant: "caption"
+      - id: "web_caption"
+        kind: "toggle"
+        x: 912.0
+        y: 1029.0
+        w: 276.0
+        h: 28.0
+        text: "Caption under the image"
+      - id: "display_width_3"
+        kind: "toggle"
+        x: 912.0
+        y: 1063.0
+        w: 276.0
+        h: 28.0
+        text: "Displayed width"
+      - id: "height_2"
+        kind: "toggle"
+        x: 912.0
+        y: 1097.0
+        w: 276.0
+        h: 28.0
+        text: "Height"
+      - id: "web_live"
+        kind: "toggle"
+        x: 912.0
+        y: 1131.0
+        w: 276.0
+        h: 28.0
+        text: "Automatic update"
+      - id: "web_live_help"
+        kind: "text"
+        x: 912.0
+        y: 1165.0
+        w: 276.0
+        h: 51.0
+        text: "The image comes from the site each time the message is opened: if the site changes it, messages already sent change too."
+        variant: "caption"
+      - id: "web_live_image_help"
+        kind: "text"
+        x: 912.0
+        y: 1222.0
+        w: 276.0
+        h: 51.0
+        text: "Card: filled in automatically with the page's preview image. Image: address of an image your site keeps up to date."
+        variant: "caption"
+      - id: "text_area"
+        kind: "text_area"
+        x: 912.0
+        y: 1279.0
+        w: 276.0
+        h: 96.0
+      - id: "format"
+        kind: "button"
+        x: 912.0
+        y: 1383.0
+        w: 96.0
+        h: 32.0
+        text: "Format"
+        variant: "secondary"
+      - id: "removed"
+        kind: "text"
+        x: 912.0
+        y: 1423.0
+        w: 276.0
+        h: 34.0
+        text: "Elements that are not allowed (scripts, events, frames…) will be removed."
+        variant: "caption"
+      - id: "block_help"
+        kind: "text"
+        x: 912.0
+        y: 1463.0
+        w: 276.0
+        h: 51.0
+        text: "The code is cleaned and compacted in the message; its exact rendering is shown with \"Open in browser\" (Preview)."
+        variant: "caption"
+      - id: "size_5"
+        kind: "toggle"
+        x: 912.0
+        y: 1520.0
+        w: 276.0
+        h: 28.0
+        text: "Size"
+      - id: "title"
+        kind: "heading"
+        x: 912.0
+        y: 1554.0
+        w: 276.0
+        h: 28.0
+        text: "Appearance"
+      - id: "signature"
+        kind: "heading"
+        x: 912.0
+        y: 1588.0
+        w: 276.0
+        h: 28.0
+        text: "Signature"
+      - id: "width_label"
+        kind: "toggle"
+        x: 912.0
+        y: 1622.0
+        w: 276.0
+        h: 28.0
+        text: "Width"
+      - id: "accent_bar"
+        kind: "toggle"
+        x: 912.0
+        y: 1656.0
+        w: 276.0
+        h: 28.0
+        text: "Accent bar"
+      - id: "title_2"
+        kind: "heading"
+        x: 912.0
+        y: 1690.0
+        w: 276.0
+        h: 28.0
+        text: "Margins"
+      - id: "duplicate"
+        kind: "button"
+        x: 504.0
+        y: 112.0
+        w: 96.0
+        h: 32.0
+        text: "Duplicate"
+        variant: "secondary"
+      - id: "title_3"
+        kind: "heading"
+        x: 504.0
+        y: 152.0
+        w: 372.0
+        h: 28.0
+        text: "Signature templates"
+      - id: "undo"
+        kind: "icon_button"
+        x: 504.0
+        y: 186.0
+        w: 32.0
+        h: 32.0
+        action: "Undo"
+      - id: "redo"
+        kind: "icon_button"
+        x: 504.0
+        y: 226.0
+        w: 32.0
+        h: 32.0
+        action: "Redo"
+      - id: "title_4"
+        kind: "heading"
+        x: 504.0
+        y: 266.0
+        w: 372.0
+        h: 28.0
+        text: "Signature HTML code"
+      - id: "copy"
+        kind: "button"
+        x: 504.0
+        y: 300.0
+        w: 126.0
+        h: 32.0
+        text: "Copy the code"
+        variant: "primary"
+      - id: "size_6"
+        kind: "text"
+        x: 504.0
+        y: 340.0
+        w: 372.0
+        h: 17.0
+        text: "{count} k characters (without embedded images)"
+        variant: "caption"
+      - id: "text_area_2"
+        kind: "text_area"
+        x: 504.0
+        y: 363.0
+        w: 372.0
+        h: 96.0
+      - id: "paste_title"
+        kind: "heading"
+        x: 504.0
+        y: 467.0
+        w: 372.0
+        h: 28.0
+        text: "Paste HTML code"
+      - id: "paste_help"
+        kind: "text"
+        x: 504.0
+        y: 501.0
+        w: 372.0
+        h: 68.0
+        text: "Paste a signature made elsewhere or a piece of code: \"Format\" tidies it up, \"Add to the signature\" turns it into an HTML code block. Scripts, events, frames, forms and unsafe links are removed."
+        variant: "caption"
+      - id: "text_area_3"
+        kind: "text_area"
+        x: 504.0
+        y: 575.0
+        w: 372.0
+        h: 96.0
+      - id: "removed_2"
+        kind: "text"
+        x: 504.0
+        y: 679.0
+        w: 372.0
+        h: 34.0
+        text: "Elements that are not allowed (scripts, events, frames…) will be removed."
+        variant: "caption"
+      - id: "format_2"
+        kind: "button"
+        x: 504.0
+        y: 719.0
+        w: 96.0
+        h: 32.0
+        text: "Format"
+        variant: "secondary"
+      - id: "add"
+        kind: "button"
+        x: 608.0
+        y: 719.0
+        w: 178.0
+        h: 32.0
+        text: "Add to the signature"
+        variant: "primary"
+      - id: "duplicate_2"
+        kind: "button"
+        x: 504.0
+        y: 759.0
+        w: 96.0
+        h: 32.0
+        text: "Duplicate"
+        variant: "secondary"
+      - id: "delete_2"
+        kind: "button"
+        x: 608.0
+        y: 759.0
+        w: 96.0
+        h: 32.0
+        text: "Delete"
+        variant: "secondary"
+      - id: "width"
+        kind: "text"
+        x: 504.0
+        y: 799.0
+        w: 372.0
+        h: 17.0
+        text: "Width {px} px"
+        variant: "caption"
+      - id: "chars"
+        kind: "text"
+        x: 504.0
+        y: 822.0
+        w: 372.0
+        h: 17.0
+        text: "{count} k / {max} k characters"
+        variant: "caption"
+      - id: "warnings"
+        kind: "text"
+        x: 504.0
+        y: 845.0
+        w: 372.0
+        h: 17.0
+        text: "{count} item(s) to check"
+        variant: "caption"
+      - id: "sheet_hint"
+        kind: "text"
+        x: 504.0
+        y: 868.0
+        w: 372.0
+        h: 51.0
+        text: "Drag an element to place it freely (8 px grid), pull its corners to resize it, right-click for its colour and transparency. Drop an image on an object to put it inside."
+        variant: "caption"
+  - id: "preview"
+    title: "Preview"
+    width: 1200.0
+    height: 720.0
+    notes: "From src/ui/preview.rs (show): 3 components in code order; panels placed where the code puts them. Sizes are approximate."
+    group: "Screens"
+    elements:
+      - id: "header"
+        kind: "header"
+        x: 0.0
+        y: 0.0
+        w: 1200.0
+        h: 56.0
+        text: "Rusty Signature"
+      - id: "menu"
+        kind: "sidebar"
+        x: 0.0
+        y: 56.0
+        w: 220.0
+        h: 638.0
+        items:
+          - "Library"
+          - "Signature"
+          - "Preview"
+          - "Install"
+        value: 2.0
+      - id: "toolbar"
+        kind: "toolbar"
+        x: 220.0
+        y: 56.0
+        w: 980.0
+        h: 44.0
+        text: "Preview"
+      - id: "status"
+        kind: "status_bar"
+        x: 0.0
+        y: 694.0
+        w: 1200.0
+        h: 26.0
+        text: "Ready"
+      - id: "client"
+        kind: "heading"
+        x: 232.0
+        y: 112.0
+        w: 236.0
+        h: 28.0
+        text: "Client"
+      - id: "checks"
+        kind: "heading"
+        x: 912.0
+        y: 112.0
+        w: 276.0
+        h: 28.0
+        text: "Checks"
+      - id: "approximate"
+        kind: "text"
+        x: 504.0
+        y: 112.0
+        w: 372.0
+        h: 34.0
+        text: "Approximate simulation: \"Open in browser\" shows the real rendering."
+        variant: "caption"
+  - id: "install"
+    title: "Install"
+    width: 1200.0
+    height: 720.0
+    notes: "From src/ui/install.rs (show): 1 components in code order; panels placed where the code puts them. Sizes are approximate."
+    group: "Screens"
+    elements:
+      - id: "header"
+        kind: "header"
+        x: 0.0
+        y: 0.0
+        w: 1200.0
+        h: 56.0
+        text: "Rusty Signature"
+      - id: "menu"
+        kind: "sidebar"
+        x: 0.0
+        y: 56.0
+        w: 220.0
+        h: 638.0
+        items:
+          - "Library"
+          - "Signature"
+          - "Preview"
+          - "Install"
+        value: 3.0
+      - id: "toolbar"
+        kind: "toolbar"
+        x: 220.0
+        y: 56.0
+        w: 980.0
+        h: 44.0
+        text: "Install"
+      - id: "status"
+        kind: "status_bar"
+        x: 0.0
+        y: 694.0
+        w: 1200.0
+        h: 26.0
+        text: "Ready"
+      - id: "destination"
+        kind: "heading"
+        x: 232.0
+        y: 112.0
+        w: 236.0
+        h: 28.0
+        text: "Destination"
+  - id: "dialog_settings"
+    title: "Dialog: Settings"
+    width: 520.0
+    height: 394.0
+    notes: "Dialog window (rusty_ui::dialog)."
+    group: "Dialogs"
+    elements:
+      - id: "dialog"
+        kind: "dialog"
+        x: 0.0
+        y: 0.0
+        w: 520.0
+        h: 394.0
+        text: "Settings"
+        items:
+          - "OK"
+      - id: "check_updates"
+        kind: "toggle"
+        x: 24.0
+        y: 64.0
+        w: 472.0
+        h: 28.0
+        text: "Check for updates"
+      - id: "update_check_now"
+        kind: "button"
+        x: 24.0
+        y: 98.0
+        w: 96.0
+        h: 32.0
+        variant: "secondary"
+      - id: "about"
+        kind: "heading"
+        x: 24.0
+        y: 138.0
+        w: 472.0
+        h: 28.0
+        text: "About"
+      - id: "table"
+        kind: "table"
+        x: 24.0
+        y: 172.0
+        w: 472.0
+        h: 150.0
+        items:
+          - "Name"
+          - "Value"
